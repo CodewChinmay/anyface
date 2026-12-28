@@ -18,7 +18,8 @@ Any anyface script works. The example counts words:
 --8<-- "examples/deploy/Dockerfile"
 ```
 
-- `--host 0.0.0.0` makes the server reachable from outside the container. A public bind turns off the localhost-only host check, so the token is what keeps strangers out.
+- `--host 0.0.0.0` makes the server reachable from outside the container. A public bind turns off the localhost-only host check, so the token is what keeps strangers out. Once you know the public name, add `"--allow-host", "tools.example.com"` to answer only to it.
+- On a public address, `Path` parameters take uploads and never a path on the server.
 - `--web --api` serves the form at `/` and the API under `/api`, on one port.
 - `--token-env` reads the token from the `ANYFACE_TOKEN` environment variable when the container starts. Pass it in with `--env`, never with `ENV` in the Dockerfile, or it ends up in the image for anyone who can pull it.
 

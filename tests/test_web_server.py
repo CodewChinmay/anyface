@@ -1,0 +1,216 @@
+import re
+import socket
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+from typing import Annotated
+
+import pytest
+
+from anyface import App, Input, Progress
+from anyface.execution import Runner
+from anyface.web import MAX_JOBS, WebApp
+
+FORM = "application/x-www-form-urlencoded"
+LOCAL = {"Host": "localhost"}
+
+
+def web_app(func, **options) -> WebApp:
+    app = App()
+    app(func)
+    return WebApp(list(app.specs.values()), "Tool", **options)
+
+
+def upload(name: str, content: bytes, field: str = "file") -> tuple[str, bytes]:
+    head = f'--b\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n\r\n'
+    return "multipart/form-data; boundary=b", head.encode() + content + b"\r\n--b--\r\n"
+
+
+def files_in(folder: Path) -> list[Path]:
+    return [path for path in folder.rglob("*") if path.is_file()]
+
+
+def raw_request(url: str, data: bytes) -> bytes:
+    host, port = url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as connection:
+        connection.sendall(data)
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    return answer
+
+
+@pytest.fixture
+def server():
+    app = App()
+
+    @app
+    def double(number: int = 1) -> int:
+        return number * 2
+
+    with app.serve(web=True, port=0, max_upload_mb=0.001) as running:
+        yield running.url
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        (b"Host: localhost\r\nContent-Length: -1", 411),
+        (b"Host: localhost\r\nContent-Length: ten", 411),
+        (b"Host: localhost\r\nTransfer-Encoding: chunked", 411),
+        (b"Host: localhost\r\nContent-Length: 5000", 413),
+        (b"Host: evil.example\r\nContent-Length: 0", 400),
+        (b"Host: [::1\r\nContent-Length: 0", 400),
+        (b"Host: localhost\r\nOrigin: http://evil.example\r\nContent-Length: 0", 403),
+        (b"Host: localhost\r\nSec-Fetch-Site: cross-site\r\nContent-Length: 0", 403),
+    ],
+)
+def test_the_web_server_answers_odd_requests_with_an_error(server, headers, status):
+    answer = raw_request(server, b"POST /run/double HTTP/1.1\r\n" + headers + b"\r\n\r\n")
+    assert answer.startswith(f"HTTP/1.0 {status} ".encode())
+    assert b"Server: anyface\r\n" in answer and b"Python" not in answer
+
+
+def test_the_web_server_runs_a_form_and_answers_head_without_a_body(server):
+    body = b"number=21"
+    head = (
+        f"POST /run/double HTTP/1.1\r\nHost: localhost\r\nContent-Type: {FORM}\r\nContent-Length: {len(body)}\r\n\r\n"
+    )
+    assert b"<pre>42</pre>" in raw_request(server, head.encode() + body)
+    answer = raw_request(server, b"HEAD /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    assert b"Content-Length: 16" in answer and answer.endswith(b"\r\n\r\n")
+
+
+def test_uploads_and_results_are_deleted_with_their_run():
+    def copy(file: Path) -> bytes:
+        return file.read_bytes()
+
+    with closing(web_app(copy)) as web:
+        for index in range(MAX_JOBS + 5):
+            page = web.handle_post("/run/copy", *upload("a.txt", str(index).encode())).body
+            assert b"Download result.bin" in page or b"/download/" in page
+        for _ in range(100):
+            if len(files_in(web.upload_dir)) == 2 * MAX_JOBS:
+                break
+            time.sleep(0.02)
+        assert len(web.jobs) == len(web.downloads) == MAX_JOBS
+        assert len(files_in(web.upload_dir)) == 2 * MAX_JOBS
+
+
+def test_a_refused_form_leaves_no_upload_behind():
+    def read(file: Path, count: int) -> str:
+        return file.name
+
+    with closing(web_app(read)) as web:
+        page = web.handle_post("/run/read", *upload("a.txt", b"hi")).body
+        assert b"This field is required." in page and files_in(web.upload_dir) == []
+        cut_short = upload("a.txt", b"hi")[1][:-4]
+        assert web.handle_post("/run/read", "multipart/form-data; boundary=b", cut_short).status == 400
+        assert web.handle_post("/run/read", "multipart/form-data", b"").status == 400
+        assert files_in(web.upload_dir) == []
+
+
+@pytest.mark.parametrize("name", ["../../etc/passwd", "..\\..\\boot.ini", "/abs/path", "con.txt", "a\x00b", "..."])
+def test_upload_names_cannot_leave_the_folder(name):
+    def where(file: Path) -> str:
+        seen.append(file)
+        return "ok"
+
+    seen: list[Path] = []
+    with closing(web_app(where)) as web:
+        assert web.handle_post("/run/where", *upload(name, b"x")).status == 200
+        assert seen[0].resolve().is_relative_to(web.upload_dir.resolve())
+
+
+def test_live_page_lists_the_latest_items_of_a_running_generator():
+    release = threading.Event()
+
+    def count():
+        yield from range(60)
+        release.wait(10)
+        yield "last"
+
+    with closing(web_app(count)) as web:
+        web.wait_seconds = 0.2
+        address = dict(web.handle_post("/run/count", FORM, b"").headers)["Location"]
+        page = web.handle_get(address).body.decode()
+        assert "data-live><h2>Running</h2>" in page and "10 earlier items are not shown yet." in page
+        assert re.search(r"<pre>10\n11\n.*\n59</pre>", page, re.DOTALL)
+        release.set()
+        assert web.jobs[address.rpartition("/")[2]].finished.wait(5)
+        page = web.handle_get(address).body.decode()
+        assert "<h2>Running</h2>" not in page and "last" in page
+
+
+def test_a_busy_or_slow_server_says_so():
+    release = threading.Event()
+
+    def wait():
+        release.wait(10)
+
+    with closing(web_app(wait, runner=Runner(timeout=0.1, max_runs=1))) as web:
+        assert "took longer than 0.1 seconds" in web.handle_post("/run/wait", FORM, b"").body.decode()
+        assert web.handle_post("/run/wait", FORM, b"").status == 503
+        release.set()
+
+
+def test_login_cookie_is_secure_over_https_and_logout_clears_it():
+    def ping():
+        pass
+
+    with closing(web_app(ping, token="t" * 20, root_path="/tools")) as web:
+        plain = dict(web.handle_post("/login", FORM, b"token=" + b"t" * 20).headers)["Set-Cookie"]
+        secure = dict(web.handle_post("/login", FORM, b"token=" + b"t" * 20, secure=True).headers)["Set-Cookie"]
+        assert "Secure" not in plain and "; Secure;" in secure
+        assert "HttpOnly; SameSite=Strict" in secure and "Path=/tools" in secure
+        assert web.guard("GET", "/", {**LOCAL, "Cookie": secure.partition(";")[0]}) is None
+        assert 'action="/tools/logout"' in web.handle_get("/").body.decode()
+        assert "Max-Age=0" in dict(web.handle_post("/logout", FORM, b"").headers)["Set-Cookie"]
+        assert web.guard("GET", "/", {**LOCAL, "Cookie": "anyface_session=\udcff"}).status == 303
+
+
+def test_a_public_server_checks_named_hosts_and_never_opens_its_own_files(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("secret")
+
+    def read(files: dict[str, Path]) -> str:
+        return files["a"].read_text()
+
+    body = f"files=a%3D{secret}".encode()
+    with closing(web_app(read, bind_host="0.0.0.0", allowed_hosts=["tools.example"])) as web:
+        assert web.guard("GET", "/", {"Host": "tools.example"}) is None
+        assert web.guard("GET", "/", {"Host": "other.example"}).status == 400
+        assert "open its own files by path" in web.handle_post("/run/read", FORM, body).body.decode()
+    with closing(web_app(read)) as web:
+        assert "<pre>secret</pre>" in web.handle_post("/run/read", FORM, body).body.decode()
+
+
+def test_input_details_shape_the_control_and_secrets_never_come_back():
+    def publish(
+        notes: Annotated[str, Input(label="Release notes", placeholder="What changed?", multiline=True)],
+        key: Annotated[str, Input(secret=True)] = "default-key",
+    ) -> int:
+        return len(key)
+
+    with closing(web_app(publish, command=["python", "app.py"])) as web:
+        form = web.handle_get("/").body.decode()
+        assert '<label for="notes">Release notes' in form
+        assert '<textarea id="notes" name="notes" autofocus placeholder="What changed?" required>' in form
+        assert '<input type="password" id="key" name="key"' in form and "default-key" not in form
+        page = web.handle_post("/run/publish", FORM, b"notes=hi&key=hunter2").body.decode()
+        assert "<pre>7</pre>" in page and "hunter2" not in page and "Run it again" not in page
+
+
+def test_progress_text_is_escaped_on_the_live_page():
+    release = threading.Event()
+
+    def crunch(progress: Progress):
+        progress(1, 2, "<script>alert(1)</script>")
+        release.wait(10)
+
+    with closing(web_app(crunch)) as web:
+        web.wait_seconds = 0.2
+        address = dict(web.handle_post("/run/crunch", FORM, b"").headers)["Location"]
+        assert "<script>alert(1)" not in web.handle_get(address).body.decode()
+        release.set()

@@ -1,0 +1,176 @@
+import io
+import os
+import subprocess
+import sys
+import wave
+from contextlib import closing
+from dataclasses import dataclass
+from fractions import Fraction
+
+import pytest
+
+from anyface import App, ConversionError
+from anyface.commands import cli_command
+from anyface.output import guess_suffix
+from anyface.web import WebApp
+
+
+@dataclass
+class Ratio:
+    top: int
+    bottom: int
+
+    def __post_init__(self):
+        assert self.top >= 0, "top can't be negative"
+        self.value = {1: "one"}[self.top] if self.bottom == 7 else self.top / self.bottom
+
+
+def share(ratio: Ratio) -> str:
+    return str(ratio.value)
+
+
+def only_spec(func):
+    app = App()
+    app(func)
+    return app, next(iter(app.specs.values()))
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"top": -1, "bottom": 1}, "top can't be negative"),
+        ({"top": 1, "bottom": 0}, "ZeroDivisionError: "),
+        ({"top": 5, "bottom": 7}, "KeyError: 5"),
+    ],
+)
+def test_a_failed_check_in_a_model_is_an_input_error_everywhere(body, message, capsys):
+    app, spec = only_spec(share)
+    with pytest.raises(ConversionError, match="ratio: .*" + message):
+        spec.params[0].read(body)
+    with pytest.raises(SystemExit):
+        app.run(["--ratio-top", str(body["top"]), "--ratio-bottom", str(body["bottom"])], prog="tool")
+    assert message in capsys.readouterr().err
+    form = f"ratio.top={body['top']}&ratio.bottom={body['bottom']}".encode()
+    with closing(WebApp([spec], "Tool")) as web:
+        page = web.handle_post("/run/share", "application/x-www-form-urlencoded", form)
+    assert 'class="field-error"' in page.body.decode()
+    assert message.replace("'", "&#x27;") in page.body.decode()
+
+
+def test_the_api_answers_422_for_a_failed_check_in_a_model():
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from anyface.rest import create_api
+
+    _, spec = only_spec(share)
+    client = TestClient(create_api([spec], "Tool"), base_url="http://localhost")
+    answer = client.post("/share", json={"ratio": {"top": 1, "bottom": 0}})
+    assert answer.status_code == 422
+    assert "ZeroDivisionError" in answer.json()["detail"][0]["msg"]
+
+
+def test_a_custom_type_may_fail_with_an_arithmetic_error():
+    from anyface import register_type
+    from anyface.registry import CUSTOM_TYPES
+
+    register_type(Fraction, parse=Fraction, format=str)
+    try:
+
+        def halve(part: Fraction) -> Fraction:
+            return part / 2
+
+        _, spec = only_spec(halve)
+        assert spec.params[0].read("1/2") == Fraction(1, 2)
+        with pytest.raises(ConversionError, match="part: ZeroDivisionError"):
+            spec.params[0].read("1/0")
+    finally:
+        CUSTOM_TYPES.pop(Fraction, None)
+
+
+@dataclass
+class Trim:
+    colour: str | None
+    shiny: bool
+
+
+def test_an_optional_group_with_a_checkbox_can_stay_empty_in_the_web_form():
+    def paint(trim: Trim | None = None, pair: tuple[bool, int] | None = None) -> list:
+        return [trim, pair]
+
+    _, spec = only_spec(paint)
+    with closing(WebApp([spec], "Tool")) as web:
+        for form, expected in (
+            (b"trim.colour=&pair.2=", [None, None]),
+            (b"trim.colour=red&trim.shiny=on&pair.2=4", [Trim("red", True), (False, 4)]),
+        ):
+            web.jobs.clear()
+            web.handle_post("/run/paint", "application/x-www-form-urlencoded", form)
+            (job,) = web.jobs.values()
+            assert job.run.result == expected
+
+
+def test_a_shown_command_always_repeats_the_same_call():
+    def paint(trim: Trim = Trim("red", True), size: Ratio | None = Ratio(1, 2)) -> list:
+        return [trim, size]
+
+    _, spec = only_spec(paint)
+    given = {"trim": Trim("blue", False), "size": Ratio(1, 2)}
+    assert cli_command(["tool"], spec, given, subcommand=False) == "tool --trim-colour blue --no-trim-shiny"
+    assert cli_command(["tool"], spec, {**given, "trim": Trim(None, True)}, subcommand=False) is None
+    assert cli_command(["tool"], spec, {**given, "size": None}, subcommand=False) is None
+
+
+def test_whole_numbers_in_a_list_of_floats_still_get_a_shown_command():
+    def mean(numbers: list[float], point: tuple[float, float] = (0, 0)) -> float:
+        return sum(numbers) / len(numbers)
+
+    _, spec = only_spec(mean)
+    given = {"numbers": [2, 8], "point": (1, 2)}
+    assert cli_command(["tool"], spec, given, subcommand=False) == "tool --point 1 2 2 8"
+
+
+def test_spaces_in_the_lines_of_a_web_list_are_kept():
+    def rows(maze: list[str], numbers: list[int]) -> list:
+        return [maze, numbers]
+
+    _, spec = only_spec(rows)
+    with closing(WebApp([spec], "Tool")) as web:
+        form = b"maze=++%23%0D%0A+%23+%0D%0A%0D%0A+++&numbers=+1+%0D%0A++%0D%0A2"
+        web.handle_post("/run/rows", "application/x-www-form-urlencoded", form)
+        (job,) = web.jobs.values()
+        assert job.run.result == [["  #", " # ", "   "], [1, 2]]
+
+
+def test_inputs_that_clash_on_the_command_line_are_named_in_one_line():
+    def paint(color: bool = True, no_color: bool = False) -> bool:
+        return color
+
+    app, spec = only_spec(paint)
+    with pytest.raises(SystemExit, match=r"^anyface: paint\(\): two inputs would both use the option --no-color\."):
+        app.run([], prog="tool")
+    with closing(WebApp([spec], "Tool")) as web:
+        web.handle_post("/run/paint", "application/x-www-form-urlencoded", b"color=on")
+        (job,) = web.jobs.values()
+        assert job.run.result is True
+
+
+def test_help_in_any_language_survives_an_old_code_page(tmp_path):
+    script = tmp_path / "words.py"
+    script.write_text('def greet(name: str):\n    """नमस्ते 名前 👩."""\n    return name\n', encoding="utf-8")
+    environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    done = subprocess.run(
+        [sys.executable, "-m", "anyface", str(script), "--help"], capture_output=True, env=environment, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    assert "नमस्ते 名前 👩" in done.stdout.decode()
+
+
+def test_a_sound_is_offered_as_a_wav_file():
+    out = io.BytesIO()
+    with wave.open(out, "wb") as sound:
+        sound.setnchannels(1)
+        sound.setsampwidth(1)
+        sound.setframerate(8000)
+        sound.writeframes(bytes(10))
+    assert guess_suffix(out.getvalue()) == ".wav"

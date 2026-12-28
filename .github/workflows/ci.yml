@@ -20,6 +20,16 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
 
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -e ".[all]" mypy
+      - run: mypy
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -40,11 +50,34 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: true
+      - if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get install -y zsh
       - run: pip install -e ".[dev]"
       - if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
-        run: pytest -q --cov=anyface --cov-report=term-missing
+        run: pip install pandas && pytest -q -n auto --cov=anyface --cov-report=term-missing
       - if: matrix.os != 'ubuntu-latest' || matrix.python-version != '3.13'
-        run: pytest -q
+        run: pytest -q -n auto
+
+  oldest-dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install uv
+      - run: uv pip install --system --resolution lowest-direct -e ".[dev]"
+      - run: pytest -q -n auto
+
+  mcp-sdk-1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev]" "mcp<2"
+      - run: pytest -q -n auto tests/test_mcp.py tests/test_conformance.py tests/test_interfaces.py
 
   core-without-extras:
     runs-on: ubuntu-latest
@@ -54,4 +87,19 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e . pytest
-      - run: pytest -q tests/test_spec.py tests/test_launcher.py
+      - run: >-
+          pytest -q tests/test_spec.py tests/test_types.py tests/test_execution.py tests/test_launcher.py
+          tests/test_web_server.py tests/test_completion.py tests/test_examples.py
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install build twine
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - run: python -m venv clean && clean/bin/pip install dist/*.whl
+      - run: clean/bin/anyface examples/unit_converter.py 1 --source kilometre --target metre

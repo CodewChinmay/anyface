@@ -15,7 +15,6 @@ def open_browser(url: str) -> None:
 
 
 def open_when_started(server: Any, url: str) -> None:
-    # uvicorn sets server.started only once its socket is bound, so a port that is taken never opens a page.
     def wait() -> None:
         deadline = time.monotonic() + WAIT_SECONDS
         while not server.started:
@@ -28,7 +27,6 @@ def open_when_started(server: Any, url: str) -> None:
 
 
 def open_when_listening(host: str, port: int, url: str) -> None:
-    # With --reload the server runs in a child process, so the only sign that it is up is the port answering.
     def wait() -> None:
         deadline = time.monotonic() + WAIT_SECONDS
         while time.monotonic() < deadline:

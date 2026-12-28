@@ -1,179 +1,320 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import importlib
 import inspect
-from collections.abc import Callable
-from typing import Any
+import sys
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Annotated, Any
 
-from anyface.output import to_jsonable, to_line
-from anyface.progress import Progress
-from anyface.security import bearer_token, is_trusted_host, tokens_match, trusted_hosts, warn_if_public
+from anyface.errors import ConversionError, well_formed
+from anyface.execution import Run, Runner, TooManyRuns, public_error
+from anyface.network import check_port_free, display_host
+from anyface.options import ServerOptions
+from anyface.output import guess_suffix, to_json, to_jsonable, to_line, to_text
+from anyface.params import Param
+from anyface.rest import RequestGuard, run_server
+from anyface.schema import fits, property_schema, read_arguments, result_schema, with_numbers
+from anyface.security import bearer_token, is_local, tokens_match, trusted_hosts, warn_if_public
 from anyface.spec import FunctionSpec
 
 INSTALL_HINT = 'The MCP server needs extra packages. Install them with: pip install "anyface-py[mcp]"'
+UPGRADE_HINT = 'Upgrade it with: pip install --upgrade "anyface-py[mcp]"'
+NO_SERVER_PATHS = "this server doesn't open files by path; start it with --allow-server-paths to allow that"
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 
 
-def create_mcp(specs: list[FunctionSpec], title: str, **options: Any) -> Any:
+class Omitted:
+    pass
+
+
+OMITTED = Omitted()
+
+
+@dataclass(frozen=True)
+class Access:
+    server_paths: bool = True
+    show_errors: bool = True
+
+
+TRUSTED = Access()
+
+
+def create_mcp(
+    specs: list[FunctionSpec], title: str, *, runner: Runner | None = None, access: Access = TRUSTED, **options: Any
+) -> Any:
     server = server_class()(title, **options)
+    shared = runner or Runner()
     for spec in specs:
-        server.add_tool(make_tool(spec), name=spec.name, description=spec.description or spec.name)
+        server.add_tool(
+            make_tool(spec, shared, access),
+            name=spec.name,
+            description=spec.description or spec.name,
+            annotations=tool_annotations(spec),
+        )
     return server
 
 
-def server_class() -> Any:
-    # The MCP SDK renamed FastMCP to MCPServer in version 2.
+def server_module() -> Any:
     try:
-        from mcp.server.mcpserver import MCPServer
-
-        return MCPServer
+        return importlib.import_module("mcp.server.mcpserver")
     except ImportError:
         pass
     try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP
-    except ImportError as error:
+        return importlib.import_module("mcp.server.fastmcp")
+    except ModuleNotFoundError as error:
         raise SystemExit(INSTALL_HINT) from error
+    except ImportError as error:
+        raise SystemExit(f"anyface: the installed MCP SDK can't be used ({error}). {UPGRADE_HINT}") from error
 
 
-def context_class() -> Any:
-    try:
-        from mcp.server.mcpserver import Context
-
-        return Context
-    except ImportError:
-        from mcp.server.fastmcp import Context
-
-        return Context
-
-
-def make_tool(spec: FunctionSpec) -> Callable[..., Any]:
-    from anyface.schema import convert_arguments, json_default, json_field
-
-    context_name = context_param_name(spec)
-
-    async def tool(**arguments: Any) -> Any:
-        context = arguments.pop(context_name, None) if context_name else None
-        values = convert_arguments(spec, arguments)
-        progress = mcp_progress(context, asyncio.get_running_loop()) if context is not None else None
-        # Runs in a thread so slow or async user functions never block the MCP event loop.
-        if spec.streams:
-            result = await asyncio.to_thread(collect_stream, spec, values, progress)
-        else:
-            result = await asyncio.to_thread(spec.call, values, progress)
-        return to_jsonable(result)
-
-    parameters = []
-    for param in spec.params:
-        default = json_default(param)
-        parameters.append(
-            inspect.Parameter(
-                param.name,
-                inspect.Parameter.KEYWORD_ONLY,
-                default=inspect.Parameter.empty if default is ... else default,
-                annotation=json_field(param),
-            )
-        )
-
-    tool.__name__ = spec.name
-    if context_name:
-        context_type = context_class()
-        parameters.append(inspect.Parameter(context_name, inspect.Parameter.KEYWORD_ONLY, annotation=context_type))
-        tool.__annotations__ = {context_name: context_type}
-    tool.__signature__ = inspect.Signature(parameters)
-    return tool
-
-
-def collect_stream(spec: FunctionSpec, values: dict[str, Any], progress: Progress | None) -> list[Any]:
-    # Each item goes out as a progress notification as it is produced; the full list is the result.
-    # An exception halfway propagates, so the client gets a tool error after the items already sent.
-    items: list[Any] = []
-    try:
-        for item in spec.iterate(values, progress):
-            items.append(item)
-            if progress is not None:
-                progress(len(items), None, to_line(item))
-    except Exception as error:
-        # The SDK hides unexpected exceptions behind a generic message, so name the real one.
-        raise tool_error(f"{spec.name} failed after {len(items)} item(s): {type(error).__name__}: {error}") from error
-    return items
+def server_class() -> Any:
+    module = server_module()
+    return getattr(module, "MCPServer", None) or module.FastMCP
 
 
 def tool_error(message: str) -> Exception:
-    try:
-        from mcp.server.mcpserver.exceptions import ToolError
-    except ImportError:
-        from mcp.server.fastmcp.exceptions import ToolError
+    exceptions = importlib.import_module(f"{server_module().__name__}.exceptions")
+    error: Exception = exceptions.ToolError(well_formed(message))
+    return error
 
-    return ToolError(message)
+
+def tool_annotations(spec: FunctionSpec) -> Any:
+    from mcp.types import ToolAnnotations
+
+    hints = {
+        "readOnlyHint": spec.read_only,
+        "destructiveHint": spec.destructive,
+        "idempotentHint": spec.idempotent,
+    }
+    given = {name: value for name, value in hints.items() if value is not None}
+    return ToolAnnotations.model_validate(given) if given else None
+
+
+def make_tool(spec: FunctionSpec, runner: Runner, access: Access = TRUSTED) -> Callable[..., Any]:
+    context_name = context_param_name(spec)
+    schema = None if holds_bytes(spec.returns) else result_schema(spec)
+    if schema is not None and spec.streams:
+        schema = {"type": "array", "items": schema}
+
+    async def tool(**arguments: Any) -> Any:
+        context = arguments.pop(context_name, None) if context_name else None
+        given = {name: value for name, value in arguments.items() if value is not OMITTED}
+        values, errors = read_arguments(spec, given)
+        if not access.server_paths:
+            named = [param.name for param in spec.params if param.names_a_path(given.get(param.name))]
+            errors += [ConversionError(NO_SERVER_PATHS, (name,)) for name in named]
+        if errors:
+            raise tool_error(". ".join(map(str, errors)))
+        run = Run(spec, values, render=lambda result: make_result(spec, result, schema))
+        await run_to_end(run, runner, context)
+        if run.state != "done":
+            produced = f" (after {len(run.items)} items)" if spec.streams else ""
+            raise tool_error(f"{public_error(run, access.show_errors)}{produced}")
+        return run.result
+
+    parameters = [argument(param, index) for index, param in enumerate(spec.params)]
+    annotations: dict[str, Any] = {}
+    if context_name:
+        annotations[context_name] = server_module().Context
+        parameters.append(
+            inspect.Parameter(context_name, inspect.Parameter.KEYWORD_ONLY, annotation=annotations[context_name])
+        )
+    annotations["return"] = output_type(spec, schema)
+    tool.__name__ = spec.name
+    tool.__annotations__ = annotations
+    signature = inspect.Signature(parameters, return_annotation=annotations["return"])
+    tool.__signature__ = signature  # type: ignore[attr-defined]
+    return tool
+
+
+async def run_to_end(run: Run, runner: Runner, context: Any) -> None:
+    loop = asyncio.get_running_loop()
+    finished = asyncio.Event()
+
+    if context is not None:
+
+        async def send(done: float, total: float | None, message: str) -> None:
+            with contextlib.suppress(Exception):
+                await context.report_progress(done, total, well_formed(message) or None)
+
+        def report(done: float, total: float | None, message: str) -> None:
+            asyncio.run_coroutine_threadsafe(send(done, total, message), loop)
+
+        if run.spec.streams:
+            run.on_item = lambda item: report(len(run.items), None, to_line(item))
+        else:
+            run.on_progress = report
+
+    def wake(_: Run) -> None:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(finished.set)
+
+    run.when_finished(wake)
+    try:
+        runner.start(run)
+    except TooManyRuns as error:
+        raise tool_error(str(error)) from None
+    try:
+        await finished.wait()
+    except asyncio.CancelledError:
+        run.stop()
+        raise
+
+
+def make_result(spec: FunctionSpec, result: Any, schema: dict[str, Any] | None) -> Any:
+    from mcp.types import CallToolResult
+
+    data: dict[str, Any] = {"content": content_blocks(result)}
+    if schema is not None:
+        plain = with_numbers(to_jsonable(result), schema)
+        if not fits(plain, schema):
+            raise TypeError(
+                f"{spec.name}() returned {shorten(to_json(result))}, which doesn't match its return type hint. "
+                "Fix the hint, or remove it."
+            )
+        data["structuredContent"] = {"result": plain}
+    return CallToolResult.model_validate(data)
+
+
+def content_blocks(result: Any) -> list[dict[str, Any]]:
+    items = result if isinstance(result, (list, tuple)) and any(image_type(item) for item in result) else [result]
+    blocks = []
+    for item in items:
+        mime = image_type(item)
+        if mime:
+            blocks.append({"type": "image", "data": base64.b64encode(item).decode("ascii"), "mimeType": mime})
+        else:
+            blocks.append({"type": "text", "text": result_text(item)})
+    return blocks
+
+
+def image_type(value: Any) -> str | None:
+    return IMAGE_TYPES.get(guess_suffix(bytes(value))) if isinstance(value, (bytes, bytearray)) else None
+
+
+def result_text(result: Any) -> str:
+    if result is None:
+        return "Done."
+    plain = to_jsonable(result)
+    return to_json(plain) if isinstance(plain, (dict, list)) else well_formed(str(to_text(result)))
+
+
+def shorten(text: str, length: int = 80) -> str:
+    return text if len(text) <= length else text[: length - 3] + "..."
+
+
+def holds_bytes(param: Param | None) -> bool:
+    if param is None:
+        return False
+    inner = [*param.fields, *param.options, *([param.item] if param.item else [])]
+    return param.kind == "bytes" or any(map(holds_bytes, inner))
+
+
+def output_type(spec: FunctionSpec, schema: dict[str, Any] | None) -> Any:
+    from mcp.types import CallToolResult
+
+    if schema is None:
+        return CallToolResult
+    from pydantic import WithJsonSchema, create_model
+
+    result: Any = Annotated[Any, WithJsonSchema(schema)]
+    model = create_model(f"{spec.name}_output", result=(result, ...))
+    return Annotated[CallToolResult, model]
+
+
+def argument(param: Param, index: int) -> inspect.Parameter:
+    from pydantic import BaseModel, Field, PlainValidator, WithJsonSchema
+
+    clashes = param.name.startswith("_") or hasattr(BaseModel, param.name)
+    options: dict[str, Any] = {"alias": param.name} if clashes else {}
+    if not param.required:
+        options["default_factory"] = lambda: OMITTED
+    base: Any = Any if param.kind in ("list", "dict", "tuple", "model", "any") else str
+    annotation: Any = Annotated[
+        base,
+        PlainValidator(lambda value: value),
+        WithJsonSchema(property_schema(param)),
+        Field(**options),
+    ]
+    name = f"anyface_argument_{index}" if clashes else param.name
+    return inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, annotation=annotation)
 
 
 def context_param_name(spec: FunctionSpec) -> str | None:
-    # The MCP SDK hands its request context to the parameter typed Context. It is only asked for when the
-    # function reports progress or streams, so other tools stay as they were, and its name stays clear of inputs.
     if not spec.progress_param and not spec.streams:
         return None
-    taken = {param.name for param in spec.params}
-    name = "anyface_context"
-    while name in taken:
+    return free_name("anyface_context", (param.name for param in spec.params))
+
+
+def free_name(name: str, taken: Iterable[str]) -> str:
+    names = set(taken)
+    while name in names:
         name += "_"
     return name
 
 
-def mcp_progress(context: Any, loop: asyncio.AbstractEventLoop) -> Progress:
-    async def send(done: float, total: float | None, message: str) -> None:
-        # Progress is best effort: a client that can't take it must never stop the function.
-        with contextlib.suppress(Exception):
-            await context.report_progress(done, total, message or None)
+class McpGuard(RequestGuard):
+    cross_site = "Another website sent this request."
 
-    def report(done: float, total: float | None, message: str) -> None:
-        # The function runs in a worker thread, so the notification is handed to the server's event loop.
-        asyncio.run_coroutine_threadsafe(send(done, total, message), loop)
+    def __init__(self, app: Any, allowed_hosts: set[str] | None, token: str | None) -> None:
+        super().__init__(app, allowed_hosts, [])
+        self.token = token
 
-    return Progress(report)
-
-
-def serve_mcp(specs: list[FunctionSpec], title: str) -> None:
-    # stdout carries the MCP protocol, so nothing else may be printed here.
-    create_mcp(specs, title).run()
+    def refusal(self, method: str, headers: Any) -> tuple[int, str] | None:
+        refusal = super().refusal(method, headers)
+        if refusal is None and self.token and not tokens_match(bearer_token(headers.get("authorization")), self.token):
+            return 401, "Send the token as 'Authorization: Bearer <token>'."
+        return refusal
 
 
-def create_mcp_http(specs: list[FunctionSpec], title: str, host: str, token: str | None) -> Any:
-    cls = server_class()
-    if not hasattr(cls, "streamable_http_app"):
-        raise SystemExit("Streamable HTTP needs a newer MCP SDK. Run: pip install --upgrade mcp")
-    from starlette.datastructures import Headers
-    from starlette.responses import JSONResponse
+def create_mcp_http(specs: list[FunctionSpec], title: str, options: ServerOptions) -> Any:
+    server_type = server_class()
+    if not hasattr(server_type, "streamable_http_app"):
+        raise SystemExit(f"anyface: --http needs a newer MCP SDK. {UPGRADE_HINT}")
+    local = is_local(options.host)
+    settings: dict[str, Any] = {"host": options.host}
+    if options.allowed_hosts:
+        from mcp.server.transport_security import TransportSecuritySettings
 
-    # SDK 1 configures its bind host on FastMCP, SDK 2 on the HTTP app.
-    if "host" in inspect.signature(cls.streamable_http_app).parameters:
-        app = create_mcp(specs, title).streamable_http_app(host=host)
-    else:
-        app = create_mcp(specs, title, host=host).streamable_http_app()
-    allowed = trusted_hosts(host)
-
-    async def guarded(scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] == "http":
-            headers = Headers(scope=scope)
-            if not is_trusted_host(headers.get("host"), allowed):
-                await JSONResponse({"detail": "Untrusted host."}, 400)(scope, receive, send)
-                return
-            if token is not None and not tokens_match(bearer_token(headers.get("authorization")), token):
-                response = JSONResponse({"detail": "Bearer token required."}, 401, {"WWW-Authenticate": "Bearer"})
-                await response(scope, receive, send)
-                return
-        await app(scope, receive, send)
-
-    return guarded
+        settings["transport_security"] = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    on_app = "host" in inspect.signature(server_type.streamable_http_app).parameters
+    server = create_mcp(
+        specs,
+        title,
+        runner=Runner(options.timeout, options.max_runs),
+        access=Access(server_paths=local or options.allow_server_paths, show_errors=local),
+        **({} if on_app else settings),
+    )
+    app = server.streamable_http_app(**(settings if on_app else {}))
+    return McpGuard(app, trusted_hosts(options.host, options.allowed_hosts), options.token)
 
 
-def serve_mcp_http(specs: list[FunctionSpec], title: str, host: str, port: int, token: str | None) -> None:
-    from anyface.rest import run_server
-    from anyface.web import check_port_free, display_host
+def serve_mcp_http(specs: list[FunctionSpec], title: str, options: ServerOptions) -> None:
+    check_port_free(options.host, options.port)
+    app = create_mcp_http(specs, title, options)
+    warn_if_public(options.host, "MCP server", protected=options.token is not None)
+    print(
+        f"anyface: MCP server running at http://{display_host(options.host)}:{options.port}/mcp  (Ctrl+C to stop)",
+        flush=True,
+    )
+    run_server(app, options.host, options.port)
 
-    check_port_free(host, port)
-    app = create_mcp_http(specs, title, host, token)
-    warn_if_public(host, "MCP server", protected=token is not None)
-    print(f"anyface: MCP server running at http://{display_host(host)}:{port}/mcp")
-    run_server(app, host, port)
+
+class ProtocolStdout:
+    def __init__(self, stdout: Any) -> None:
+        self.buffer = stdout.buffer
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys.stderr, name)
+
+
+def serve_mcp(specs: list[FunctionSpec], title: str, timeout: float | None = None, max_runs: int | None = None) -> None:
+    server = create_mcp(specs, title, runner=Runner(timeout, max_runs) if max_runs else Runner(timeout))
+    if type(server).__name__ == "FastMCP" and hasattr(sys.stdout, "buffer"):
+        stdout: Any = ProtocolStdout(sys.stdout)
+        sys.stdout = stdout
+    server.run()

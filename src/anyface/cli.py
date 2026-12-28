@@ -3,62 +3,169 @@ from __future__ import annotations
 import argparse
 import contextlib
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
-from anyface.output import to_line, to_text
+from anyface.convert import choice_label, duration_text
+from anyface.errors import ConversionError
+from anyface.output import to_json, to_line, to_text
+from anyface.params import COMMAND_LINE, CONTAINERS, Param, has_values
 from anyface.progress import Progress, progress_text
-from anyface.spec import CONTAINERS, ConversionError, FunctionSpec, Param, choice_label, convert_value, option_name
+from anyface.shell import powershell_rewrites_output, uses_powershell
+from anyface.spec import FunctionSpec, option_name
 
-# A space keeps this name apart from every possible Python parameter name.
 COMMAND_DEST = "anyface command"
-
-DATE_FORMATS = {"date": "YYYY-MM-DD", "datetime": "YYYY-MM-DDTHH:MM[:SS][Z or +HH:MM]"}
-
+TEXT_FORMATS = {
+    "date": "YYYY-MM-DD",
+    "datetime": "YYYY-MM-DDTHH:MM[:SS][Z or +HH:MM]",
+    "time": "HH:MM[:SS]",
+    "timedelta": "PT1H30M, 1:30:00 or seconds",
+}
+METAVARS = {"bytes": "FILE", "model": "JSON", "dict": "JSON", "tuple": "JSON", "any": "JSON", "list": "JSON"}
 SERVER_HINT = "Run with --web for a browser form, --api for a REST API or --mcp for an MCP server."
 
 
-def run_cli(specs: list[FunctionSpec], argv: Sequence[str], prog: str) -> Any:
-    parser = build_parser(specs, prog)
-    args = parser.parse_args(argv)
+class ClashingOptions(ValueError):
+    pass
 
-    spec = specs[0] if len(specs) == 1 else next(s for s in specs if s.cli_name == getattr(args, COMMAND_DEST))
+
+class Parser(argparse.ArgumentParser):
+    def _print_message(self, message: str, file: Any = None) -> None:
+        try:
+            super()._print_message(message, file)
+        except UnicodeEncodeError:
+            write_raw(message.encode("utf-8", errors="replace"))
+
+
+def add_all(parser: argparse.ArgumentParser, spec: FunctionSpec) -> None:
     try:
-        values = {param.name: cli_value(param, args) for param in spec.params}
-    except ConversionError as error:
-        parser.error(str(error))
+        add_arguments(parser, spec)
+    except argparse.ArgumentError as error:
+        flag = error.message.rpartition(" ")[2]
+        raise ClashingOptions(f"{spec.name}(): two inputs would both use the option {flag}.") from None
+
+
+def run_cli(specs: list[FunctionSpec], argv: Sequence[str], prog: str) -> Any:
+    try:
+        parser = build_parser(specs, prog)
+    except ClashingOptions as error:
+        raise SystemExit(f"anyface: {error}") from None
+    args = parser.parse_args(argv)
+    spec = specs[0] if len(specs) == 1 else next(s for s in specs if s.cli_name == getattr(args, COMMAND_DEST))
+    values, errors = read_values(spec, args)
+    if errors:
+        parser.error("; ".join(map(str, errors)))
     if spec.streams:
         return stream_to_stdout(spec, values)
 
-    result = call_with_progress(spec, values)
-
+    try:
+        with progress_reporter(spec) as progress:
+            result = spec.call(values, progress)
+    except TypeError as error:
+        explain(spec, values, error)
+        raise
     if isinstance(result, (bytes, bytearray)):
-        write_bytes(result)
+        write_bytes(bytes(result))
         return result
     text = to_text(result)
     if text is not None:
-        print(text)
+        write_line(text)
     return result
 
 
+def explain(spec: FunctionSpec, values: dict[str, Any], error: TypeError) -> None:
+    from anyface.execution import untyped_text_advice
+
+    advice = untyped_text_advice(spec, values, error)
+    if advice and hasattr(error, "add_note"):
+        error.add_note(f"\nanyface: {advice}")
+    elif advice:
+        print(f"anyface: {advice}", file=sys.stderr)
+
+
+def read_values(spec: FunctionSpec, args: argparse.Namespace) -> tuple[dict[str, Any], list[ConversionError]]:
+    values: dict[str, Any] = {}
+    errors: list[ConversionError] = []
+    for param in spec.params:
+        try:
+            values[param.name] = cli_value(param, args)
+        except ConversionError as error:
+            errors.append(error)
+    return values, errors
+
+
+def cli_value(param: Param, args: argparse.Namespace) -> Any:
+    if param.kind == "model":
+        given = model_values(param, args, param.name)
+        if not given and not param.required:
+            return param.default
+        return param.parse(given, COMMAND_LINE)
+    value = getattr(args, param.name)
+    if value is param.default:
+        return param.container(value) if param.kind == "list" and value is not None else value
+    return param.parse(value, COMMAND_LINE)
+
+
+def model_values(param: Param, args: argparse.Namespace, prefix: str) -> dict[str, Any]:
+    given: dict[str, Any] = {}
+    for field in param.fields:
+        dest = f"{prefix}.{field.name}"
+        if field.kind == "model":
+            inner = model_values(field, args, dest)
+            if inner or (field.required and not param.optional and not has_values(param.default, param.base_type)):
+                given[field.name] = inner
+        elif getattr(args, dest) is not None:
+            given[field.name] = getattr(args, dest)
+    return given
+
+
 def stream_to_stdout(spec: FunctionSpec, values: dict[str, Any]) -> list[Any]:
+    from anyface.execution import in_running_loop, outside_loop
+
     items: list[Any] = []
     try:
         with progress_reporter(spec) as progress:
-            for item in spec.iterate(values, progress):
-                # Flushed, so each item shows as soon as it is produced, not when the stream ends.
-                print(to_line(item), flush=True)
+            stream = spec.iterate(values, progress)
+            if spec.is_async and in_running_loop():
+                stream = iter(outside_loop(lambda: list(spec.iterate(values, progress))))
+            for item in stream:
+                write_line(to_line(item))
                 items.append(item)
+    except BrokenPipeError:
+        raise SystemExit(1) from None
     except Exception as error:
-        # The items already printed stay printed; the error ends the stream on stderr.
         print(f"anyface: error: {type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(1) from None
     return items
 
 
-def call_with_progress(spec: FunctionSpec, values: dict[str, Any]) -> Any:
-    with progress_reporter(spec) as progress:
-        return spec.call(values, progress)
+def write_line(text: str) -> None:
+    try:
+        print(text, flush=True)
+    except UnicodeEncodeError:
+        write_raw(text.encode("utf-8", errors="replace") + b"\n")
+
+
+def write_bytes(data: bytes) -> None:
+    if sys.stdout.isatty():
+        print(f"{len(data)} bytes of binary data. Redirect the output to save it, as in: > result.bin")
+        if uses_powershell():
+            print("In Windows PowerShell, also put cmd /c --% in front of the command.")
+        return
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        if powershell_rewrites_output():
+            print(
+                "anyface: Windows PowerShell changes binary output, so a file saved this way won't open. "
+                "Put cmd /c --% in front of the command.",
+                file=sys.stderr,
+            )
+    write_raw(data)
+
+
+def write_raw(data: bytes) -> None:
+    sys.stdout.flush()
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
 
 
 @contextlib.contextmanager
@@ -66,9 +173,6 @@ def progress_reporter(spec: FunctionSpec) -> Iterator[Progress | None]:
     if not spec.progress_param:
         yield None
         return
-
-    # Progress goes to stderr, so stdout still holds only the result. A terminal gets one line
-    # that updates in place; a log file gets one line per update.
     live = sys.stderr.isatty()
     shown = False
 
@@ -88,176 +192,158 @@ def progress_reporter(spec: FunctionSpec) -> Iterator[Progress | None]:
             print(file=sys.stderr)
 
 
-def write_bytes(data: bytes) -> None:
-    # Raw bytes in a terminal are unreadable and can upset it, so they are only written when redirected.
-    if sys.stdout.isatty():
-        print(f"{len(data)} bytes of binary data. Redirect the output to save it, as in: > result.bin")
-        return
-    sys.stdout.flush()
-    sys.stdout.buffer.write(data)
-    sys.stdout.buffer.flush()
-
-
-def cli_value(param: Param, args: argparse.Namespace) -> Any:
-    if param.kind == "model":
-        given = {}
-        for field in param.fields:
-            value = getattr(args, field_dest(param, field))
-            if value is not None:
-                given[field.name] = field.container(value) if field.kind == "list" else value
-        if not given and not param.required:
-            return param.default
-        return param.convert(given)
-
-    value = getattr(args, param.name)
-    if param.kind == "dict":
-        return param.default if value is None else param.convert(value)
-    # argparse collects several values into a list; a set or tuple parameter gets its own type back.
-    if param.kind == "list" and value is not None:
-        return param.container(value)
-    return value
-
-
-def field_dest(param: Param, field: Param) -> str:
-    # The dot keeps a model field apart from every parameter, since a Python name can't contain one.
-    return f"{param.name}.{field.name}"
-
-
 def build_parser(specs: list[FunctionSpec], prog: str) -> argparse.ArgumentParser:
+    formatter = argparse.RawDescriptionHelpFormatter
     if len(specs) == 1:
-        parser = argparse.ArgumentParser(
-            prog=prog,
-            description=specs[0].description,
-            epilog=SERVER_HINT,
-            formatter_class=argparse.RawDescriptionHelpFormatter,
+        parser = Parser(
+            prog=prog, description=escape_help(specs[0].description), epilog=SERVER_HINT, formatter_class=formatter
         )
-        add_arguments(parser, specs[0])
+        add_all(parser, specs[0])
         return parser
 
-    parser = argparse.ArgumentParser(prog=prog, epilog=SERVER_HINT)
+    parser = Parser(prog=prog, epilog=SERVER_HINT)
     commands = parser.add_subparsers(dest=COMMAND_DEST, required=True, metavar="COMMAND")
     for spec in specs:
         command = commands.add_parser(
             spec.cli_name,
-            help=spec.summary,
-            description=spec.description,
-            formatter_class=argparse.RawDescriptionHelpFormatter,
+            help=escape_help(spec.summary),
+            description=escape_help(spec.description),
+            formatter_class=formatter,
         )
-        add_arguments(command, spec)
+        add_all(command, spec)
     return parser
 
 
+def escape_help(text: str) -> str:
+    return text.replace("%", "%%")
+
+
+def positional_names(params: Sequence[Param]) -> set[str]:
+    names = set()
+    takes_rest = any(param.variadic for param in params)
+    for param in params:
+        if param.variadic:
+            names.add(param.name)
+        elif not param.required or param.kind in ("bool", "dict", "model"):
+            continue
+        elif param.kind != "list" or not takes_rest:
+            names.add(param.name)
+            takes_rest = takes_rest or param.kind == "list"
+    return names
+
+
 def add_arguments(parser: argparse.ArgumentParser, spec: FunctionSpec) -> None:
+    positional = positional_names(spec.params)
     for param in spec.params:
-        add_argument(parser, param)
+        if param.kind == "model":
+            group = parser.add_argument_group(param.name.replace("_", " "), escape_help(param.help) or None)
+            add_model_options(group, param, param.name, param.name, param.required)
+        elif param.name in positional:
+            options = value_options(param)
+            if "choice" not in (param.kind, param.item_kind):
+                options["metavar"] = param.name
+            if param.kind == "list":
+                options["nargs"] = "*" if param.variadic else "+"
+            parser.add_argument(param.name, default=param.default if param.variadic else None, **options)
+        else:
+            add_option(parser, option_name(param), param, param.name, param.required, param.default)
+
+
+def add_model_options(group: Any, param: Param, prefix: str, owner: str, required: bool) -> None:
+    for field in param.fields:
+        dest = f"{prefix}.{field.name}"
+        if field.kind == "model":
+            add_model_options(group, field, dest, f"{owner}_{field.name}", required and field.required)
+        else:
+            add_option(group, option_name(field, owner), field, dest, required and field.required, None)
+
+
+def add_option(parser: Any, flag: str, param: Param, dest: str, required: bool, default: Any) -> None:
+    default = None if required else default
+    if param.kind == "bool":
+        parser.add_argument(
+            flag, action=FlagAction, dest=dest, default=default, required=required, help=describe(param)
+        )
+        return
+    options = value_options(param)
+    if param.kind == "dict":
+        options.update(action=PairsAction, nargs="+", metavar="KEY=VALUE")
+    elif param.kind == "list":
+        options["nargs"] = "+" if required else "*"
+    parser.add_argument(flag, dest=dest, default=default, required=required, **options)
+
+
+def value_options(param: Param) -> dict[str, Any]:
+    options: dict[str, Any] = {"help": describe(param), "metavar": param.name.upper()}
+    shown = param.item if param.kind == "list" and param.item is not None else param
+    if shown.kind == "choice":
+        options["metavar"] = "{" + ",".join(shown.choice_labels) + "}"
+    elif shown.kind in METAVARS:
+        options["metavar"] = METAVARS[shown.kind]
+    if param.kind == "tuple" and not any(field.is_structured for field in param.fields):
+        options["nargs"] = len(param.fields)
+        options["metavar"] = tuple(field.kind.upper() for field in param.fields)
+    return options
 
 
 class FlagAction(argparse.Action):
-    # Gives --flag and --no-flag, like argparse.BooleanOptionalAction. That one treats every option
-    # starting with --no- as the "off" one, and Python 3.14 refuses such names outright, so a parameter
-    # named no_color could never be switched on.
-    def __init__(self, option_strings, dest, **kwargs):
+    def __init__(self, option_strings: Sequence[str], dest: str, **kwargs: Any) -> None:
         flag = option_strings[0]
         super().__init__([flag, "--no-" + flag[2:]], dest, nargs=0, **kwargs)
 
-    def __call__(self, parser, namespace, values, option_string=None):
+    def __call__(self, parser: Any, namespace: Any, values: Any, option_string: str | None = None) -> None:
         setattr(namespace, self.dest, option_string == self.option_strings[0])
 
-    def format_usage(self):
+    def format_usage(self) -> str:
         return " | ".join(self.option_strings)
 
 
-def add_model_arguments(parser: argparse.ArgumentParser, param: Param) -> None:
-    # Each field is an option such as --size-width. A field is only required when the whole model is,
-    # and every default is None so the fields that were left out can be told apart.
-    group = parser.add_argument_group(param.name.replace("_", " "), param.help or None)
-    for field in param.fields:
-        options: dict[str, Any] = {"dest": field_dest(param, field), "default": None, "help": describe(field)}
-        required = param.required and field.required
-        if field.kind == "bool":
-            group.add_argument(option_name(field, param), action=FlagAction, required=required, **options)
-            continue
-        if field.kind == "dict":
-            add_dict_option(group, option_name(field, param), required=required, **options)
-            continue
-        if field.kind == "list":
-            options["nargs"] = "+" if required else "*"
-        if field.kind == "choice" or (field.kind == "list" and field.item_kind == "choice"):
-            options["metavar"] = "{" + ",".join(field.choice_labels) + "}"
-        group.add_argument(option_name(field, param), type=text_converter(field), required=required, **options)
-
-
-def add_argument(parser: argparse.ArgumentParser, param: Param) -> None:
-    if param.kind == "model":
-        add_model_arguments(parser, param)
-        return
-    flag = option_name(param)
-    help_text = describe(param)
-
-    if param.kind == "bool":
-        parser.add_argument(
-            flag,
-            dest=param.name,
-            action=FlagAction,
-            default=None if param.required else param.default,
-            required=param.required,
-            help=help_text,
-        )
-        return
-
-    if param.kind == "dict":
-        add_dict_option(parser, flag, dest=param.name, default=None, required=param.required, help=help_text)
-        return
-
-    options: dict[str, Any] = {"type": text_converter(param), "help": help_text}
-    if param.kind == "choice" or (param.kind == "list" and param.item_kind == "choice"):
-        options["metavar"] = "{" + ",".join(param.choice_labels) + "}"
-
-    if param.required:
-        if param.kind == "list":
-            options["nargs"] = "+"
-        parser.add_argument(param.name, **options)
-        return
-
-    if param.kind == "list":
-        options["nargs"] = "*"
-    parser.add_argument(flag, dest=param.name, default=param.default, **options)
-
-
-def add_dict_option(parser: Any, flag: str, **options: Any) -> None:
-    # Both "--labels a=1 b=2" and "--labels a=1 --labels b=2" work; the pairs are checked once all are read.
-    parser.add_argument(flag, action="extend", nargs="+", metavar="KEY=VALUE", **options)
+class PairsAction(argparse.Action):
+    def __call__(self, parser: Any, namespace: Any, values: Any, option_string: str | None = None) -> None:
+        given = getattr(namespace, self.dest)
+        earlier = given if given is not self.default else []
+        setattr(namespace, self.dest, [*earlier, *values])
 
 
 def describe(param: Param) -> str | None:
     parts = [param.help] if param.help else []
-    date_kind = param.item_kind if param.kind == "list" else param.kind
-    if date_kind in DATE_FORMATS:
-        parts.append(f"(format: {DATE_FORMATS[date_kind]})")
-    if not param.required and param.default is not None and param.kind != "bool":
-        default = param.default
-        if isinstance(default, dict):
-            shown = ", ".join(f"{key}={item_text(item)}" for key, item in default.items())
-        elif isinstance(default, CONTAINERS):
-            shown = ", ".join(item_text(item) for item in default)
-        else:
-            shown = choice_label(default)
-        parts.append(f"(default: {shown})")
-    return " ".join(parts) or None
+    shown = param.item if param.kind == "list" and param.item is not None else param
+    if shown.kind in TEXT_FORMATS:
+        parts.append(f"(format: {TEXT_FORMATS[shown.kind]})")
+    elif METAVARS.get(shown.kind) == "JSON" and not has_plain_items(shown):
+        parts.append("(format: JSON)")
+    limits = ", ".join(
+        limit.summary() for limit in (param.limits, shown.limits if shown is not param else None) if limit
+    )
+    if limits:
+        parts.append(f"({limits})")
+    has_default = not param.required and param.default is not None and not param.is_secret
+    default = default_text(param) if has_default and param.kind != "bool" and not param.variadic else ""
+    if default:
+        parts.append(f"(default: {default})")
+    return escape_help(" ".join(parts)) or None
 
 
-def text_converter(param: Param) -> Callable[[str], Any]:
-    def convert(text: str) -> Any:
-        try:
-            if param.kind == "list":
-                return convert_value(text, param.item_kind, param.name, param.choices)
-            return param.convert(text)
-        except ConversionError as error:
-            raise argparse.ArgumentTypeError(str(error)) from None
+def has_plain_items(param: Param) -> bool:
+    if param.kind == "dict":
+        return param.item is not None and not param.item.is_structured
+    return param.kind == "tuple" and not any(field.is_structured for field in param.fields)
 
-    convert.__name__ = param.kind
-    return convert
+
+def default_text(param: Param) -> str:
+    default = param.default
+    if isinstance(default, dict):
+        return ", ".join(f"{item_text(key)}={item_text(item)}" for key, item in default.items())
+    if isinstance(default, CONTAINERS) and not hasattr(default, "_fields"):
+        return ", ".join(item_text(item) for item in default)
+    return item_text(default)
 
 
 def item_text(item: Any) -> str:
-    return item.isoformat() if hasattr(item, "isoformat") else choice_label(item)
+    if hasattr(item, "isoformat"):
+        return str(item.isoformat())
+    if hasattr(item, "total_seconds"):
+        return duration_text(item)
+    if isinstance(item, (str, int, float)) or not isinstance(item, (dict, *CONTAINERS)):
+        return choice_label(item)
+    return to_json(item)

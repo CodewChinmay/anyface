@@ -74,3 +74,5 @@ Functions with parameter types anyface doesn't support yet are skipped with a sh
 - [Supported types](types.md): which type hints become which inputs.
 - [Security](security.md): the defaults, and how to require a token.
 - [Docker and Caddy](deploy.md) or [Hugging Face Spaces](huggingface-spaces.md): putting a tool online.
+- [Troubleshooting](troubleshooting.md): what an error message means and what to do about it.
+- [Upgrading to 1.0](migration.md): what changed since 0.5.

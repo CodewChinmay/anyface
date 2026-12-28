@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import enum
+import json
+import re
+import sys
+from collections.abc import Callable, Sequence
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from anyface.errors import ConversionError
+
+TRUE_WORDS = {"true", "yes", "y", "1", "on"}
+FALSE_WORDS = {"false", "no", "n", "0", "off"}
+DATETIME_FRACTION = re.compile(r"^(\d{4}-\d{2}-\d{2}.\d{2}:\d{2}:\d{2})[.,]([0-9]+)")
+DATE_THEN_OFFSET = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{8})[+\-Zz]")
+TIME_FRACTION = re.compile(r"^(\d{2}:\d{2}:\d{2})[.,]([0-9]+)")
+CLOCK_DURATION = re.compile(r"^(?:(?P<d>\d+) days?, )?(?P<h>\d+):(?P<m>[0-5]\d)(?::(?P<s>[0-5]\d(?:\.\d+)?))?$")
+ISO_DURATION = re.compile(
+    r"^P(?:(?P<w>\d+(?:\.\d+)?)W)?(?:(?P<d>\d+(?:\.\d+)?)D)?"
+    r"(?:T(?:(?P<h>\d+(?:\.\d+)?)H)?(?:(?P<m>\d+(?:\.\d+)?)M)?(?:(?P<s>\d+(?:\.\d+)?)S)?)?$"
+)
+MAX_SHOWN = 80
+
+
+def quoted(value: Any) -> str:
+    text = repr(value) if not isinstance(value, str) else f"'{value}'"
+    return text if len(text) <= MAX_SHOWN else text[: MAX_SHOWN - 3] + "..."
+
+
+def to_str(value: Any) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"expected text, got {quoted(value)}")
+    return value
+
+
+def to_int(value: Any) -> int:
+    if isinstance(value, bool):
+        raise TypeError(f"expected a whole number, got {value}")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    raise ValueError(f"{quoted(value)} is not a whole number")
+
+
+def to_float(value: Any) -> float:
+    if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+        try:
+            return float(value)
+        except (ValueError, OverflowError):
+            pass
+    raise ValueError(f"{quoted(value)} is not a number")
+
+
+def to_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    if word in TRUE_WORDS:
+        return True
+    if word in FALSE_WORDS:
+        return False
+    raise ValueError(f"{quoted(value)} is not true or false")
+
+
+def to_path(value: Any) -> Path:
+    if isinstance(value, Path):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"expected a file path, got {quoted(value)}")
+    if "\0" in value:
+        raise ValueError("a file path can't contain a null character")
+    return Path(value)
+
+
+def to_datetime(value: Any) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"expected an ISO 8601 date and time, got {quoted(value)}")
+    if DATE_THEN_OFFSET.match(value):
+        raise ValueError(f"a timezone needs a time before it, as in 2026-12-08T00:00+05:30, got {value!r}")
+    text = DATETIME_FRACTION.sub(lambda match: f"{match[1]}.{match[2][:6].ljust(6, '0')}", value)
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"{quoted(value)} is not a date and time such as 2026-12-08T14:30") from None
+
+
+def to_date(value: Any) -> date:
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"expected an ISO 8601 date, got {quoted(value)}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{quoted(value)} is not a date such as 2026-12-08") from None
+
+
+def to_time(value: Any) -> time:
+    if isinstance(value, time):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"expected an ISO 8601 time, got {quoted(value)}")
+    text = TIME_FRACTION.sub(lambda match: f"{match[1]}.{match[2][:6].ljust(6, '0')}", value)
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return time.fromisoformat(text)
+    except ValueError:
+        raise ValueError(f"{quoted(value)} is not a time such as 14:30") from None
+
+
+def to_timedelta(value: Any) -> timedelta:
+    if isinstance(value, timedelta):
+        return value
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise TypeError(f"expected a duration, got {quoted(value)}")
+    problem = f"{quoted(value)} is not a duration such as PT1H30M, 1:30:00 or 90 (seconds)"
+    try:
+        if isinstance(value, (int, float)):
+            return timedelta(seconds=value)
+        text = value.strip()
+        negative = text.startswith("-")
+        body = text.lstrip("+-") if text[:1] in ("+", "-") else text
+        match = CLOCK_DURATION.match(body) or ISO_DURATION.match(body.upper())
+        if match and any(part is not None for part in match.groups()):
+            parts = {name: float(part) for name, part in match.groupdict().items() if part is not None}
+            duration = timedelta(
+                weeks=parts.get("w", 0),
+                days=parts.get("d", 0),
+                hours=parts.get("h", 0),
+                minutes=parts.get("m", 0),
+                seconds=parts.get("s", 0),
+            )
+        else:
+            duration = timedelta(seconds=float(body))
+        return -duration if negative else duration
+    except (ValueError, OverflowError):
+        raise ValueError(problem) from None
+
+
+def duration_text(value: timedelta) -> str:
+    micros = value // timedelta(microseconds=1)
+    sign = "-" if micros < 0 else ""
+    seconds, fraction = divmod(abs(micros), 1_000_000)
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    tail = f"{seconds}.{fraction:06d}".rstrip("0") if fraction else str(seconds)
+    clock = (f"{hours}H" if hours else "") + (f"{minutes}M" if minutes else "") + (f"{tail}S" if tail != "0" else "")
+    text = (f"{days}D" if days else "") + (f"T{clock}" if clock else "")
+    return f"{sign}P{text or 'T0S'}"
+
+
+def to_decimal(value: Any) -> Decimal:
+    if isinstance(value, Decimal):
+        number = value
+    elif isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise TypeError(f"expected a decimal number, got {quoted(value)}")
+    else:
+        try:
+            number = Decimal(str(value))
+        except InvalidOperation:
+            raise ValueError(f"{quoted(value)} is not a valid decimal number") from None
+    if not number.is_finite():
+        raise ValueError(f"{quoted(value)} is not a finite decimal number")
+    return number
+
+
+def to_uuid(value: Any) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
+        raise TypeError(f"expected a UUID string, got {quoted(value)}")
+    try:
+        return UUID(value)
+    except ValueError:
+        raise ValueError(f"{quoted(value)} is not a UUID") from None
+
+
+def to_bytes(value: Any) -> bytes:
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if not isinstance(value, str):
+        raise TypeError(f"expected base64 text, got {quoted(value)}")
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("the text is not valid base64") from None
+
+
+def read_file_bytes(text: str) -> bytes:
+    if text == "-":
+        return sys.stdin.buffer.read()
+    try:
+        return Path(text).read_bytes()
+    except OSError as error:
+        raise ValueError(f"can't read {quoted(text)} ({error.strerror or error})") from None
+
+
+CONVERTERS: dict[str, Callable[[Any], Any]] = {
+    "str": to_str,
+    "int": to_int,
+    "float": to_float,
+    "bool": to_bool,
+    "path": to_path,
+    "datetime": to_datetime,
+    "date": to_date,
+    "time": to_time,
+    "timedelta": to_timedelta,
+    "decimal": to_decimal,
+    "uuid": to_uuid,
+    "bytes": to_bytes,
+}
+
+
+def convert_value(value: Any, kind: str, name: str, choices: Sequence[Any] = ()) -> Any:
+    try:
+        return pick_choice(value, choices) if kind == "choice" else CONVERTERS[kind](value)
+    except (TypeError, ValueError) as error:
+        raise ConversionError(str(error), (name,)) from None
+
+
+def choice_label(choice: Any) -> str:
+    return choice.name if isinstance(choice, enum.Enum) else str(choice)
+
+
+def pick_choice(value: Any, choices: Sequence[Any]) -> Any:
+    for choice in choices:
+        if type(choice) is type(value) and choice == value:
+            return choice
+    label = choice_label(value)
+    for choice in choices:
+        if choice_label(choice) == label:
+            return choice
+    for choice in choices:
+        if isinstance(choice, enum.Enum) and str(choice.value) == label:
+            return choice
+    options = ", ".join(choice_label(choice) for choice in choices)
+    raise ValueError(f"{quoted(label)} is not one of: {options}")
+
+
+def reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def read_json(text: str | bytes) -> Any:
+    try:
+        return json.loads(text, parse_constant=reject_constant)
+    except RecursionError:
+        raise ValueError("the JSON is nested too deeply") from None
+    except json.JSONDecodeError as error:
+        raise ValueError(f"not valid JSON ({error.msg} at line {error.lineno}, column {error.colno})") from None

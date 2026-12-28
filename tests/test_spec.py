@@ -161,14 +161,14 @@ def test_help_text_comes_from_google_and_numpy_docstrings():
 
 
 def test_unsupported_signatures_fail_early_with_a_clear_message():
-    def star_args(*values: int):
+    def star_kwargs(**values: int):
         pass
 
     def unknown_type(value: complex):
         pass
 
     with pytest.raises(UnsupportedTypeError, match="named parameters"):
-        build_spec(star_args)
+        build_spec(star_kwargs)
     with pytest.raises(UnsupportedTypeError, match="value"):
         build_spec(unknown_type)
 
@@ -183,11 +183,14 @@ def test_tuples_and_sets_work_like_lists_and_keep_their_type():
     assert sizes.convert(["3", "4"]) == (3, 4)
     assert codes.convert([1.5]) == frozenset({1.5})
 
-    def fixed(point: tuple[int, int]):
+    def fixed(point: tuple[int, str]):
         pass
 
-    with pytest.raises(UnsupportedTypeError, match=r"tuple\[X, \.\.\.\]"):
-        build_spec(fixed)
+    (point,) = build_spec(fixed).params
+    assert point.kind == "tuple" and [field.kind for field in point.fields] == ["int", "str"]
+    assert point.convert(["3", "4"]) == (3, "4")
+    with pytest.raises(ConversionError, match="expected 2 values, got 3"):
+        point.convert(["1", "2", "3"])
 
 
 def test_dataclass_parameters_become_one_input_per_field():
@@ -226,8 +229,10 @@ def test_dataclass_parameters_become_one_input_per_field():
     def clash(size: Size, size_width: int):
         pass
 
-    with pytest.raises(UnsupportedTypeError, match="models inside models"):
-        build_spec(nested)
+    (box,) = build_spec(nested).params
+    assert box.convert({"size": {"width": 1}}) == Box(Size(1))
+    with pytest.raises(ConversionError, match=r"box\.size\.width: 'wide' is not a whole number"):
+        box.convert({"size": {"width": "wide"}})
     with pytest.raises(UnsupportedTypeError, match="--size-width"):
         build_spec(clash)
 
@@ -248,11 +253,12 @@ def test_a_progress_parameter_is_filled_in_and_never_an_input():
     assert seen == [(1, 2, "step 1"), (2, 2, "step 2")]
     assert spec.call({"count": 1}) == 1
 
-    def positional(value: int, /):
-        pass
+    def positional(value: int, factor: int = 2, /, *more: int, offset: int = 0):
+        return value * factor + sum(more) + offset
 
-    with pytest.raises(UnsupportedTypeError, match="positional-only"):
-        build_spec(positional)
+    spec = build_spec(positional)
+    assert spec.call({"value": 3}) == 6
+    assert spec.call({"value": 3, "more": (1, 2), "offset": 10}) == 19
 
 
 def test_async_functions_are_awaited():

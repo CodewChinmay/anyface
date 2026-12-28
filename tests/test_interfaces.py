@@ -280,6 +280,100 @@ def test_rest_api_refuses_posts_from_other_websites():
     assert calls == ["ok"] * 3
 
 
+def test_an_error_without_a_readable_message_still_ends_the_run():
+    from anyface import build_spec
+    from anyface.execution import Run, Runner
+
+    class Unreadable(Exception):
+        def __str__(self):
+            raise RuntimeError("no message")
+
+    def fail():
+        raise Unreadable
+
+    run = Runner().start(Run(build_spec(fail), {}))
+    assert run.finished.wait(5)
+    assert (run.state, run.error) == ("failed", "Unreadable")
+
+
+def test_text_that_is_not_valid_unicode_still_reaches_every_caller():
+    from fastapi.testclient import TestClient
+
+    from anyface.combined import create_combined_app
+    from anyface.rest import create_api
+
+    app = App()
+
+    @app
+    def names() -> dict:
+        return {"a\ud800": ["b\udcff", Path("c\ud800")]}
+
+    @app
+    def echo(text: str) -> str:
+        return text
+
+    @app
+    def fail():
+        raise ValueError("bad \ud800")
+
+    specs = list(app.specs.values())
+    with closing(WebApp(specs, "Tools")) as web:
+        client = TestClient(create_combined_app(web, create_api(specs, "Tools")), base_url="http://localhost")
+        assert client.post("/api/names").json() == {"result": {"a?": ["b?", "c?"]}}
+        json_type = {"Content-Type": "application/json"}
+        assert client.post("/api/echo", content=b'{"text": "\\ud800"}', headers=json_type).json() == {"result": "?"}
+        assert client.post("/api/echo", content=b'{"\\ud800": 1}', headers=json_type).status_code == 422
+        assert client.post("/api/fail").json() == {"detail": "ValueError: bad ?"}
+        assert "b?" in client.post("/run/names").text
+        assert "ValueError: bad ?" in client.post("/run/fail").text
+
+
+def test_items_before_an_error_that_cannot_be_shown_do_not_hide_the_error():
+    app = App()
+    loop: list = []
+    loop.append(loop)
+
+    @app
+    def items():
+        yield loop
+        raise ValueError("after the loop")
+
+    with closing(WebApp(list(app.specs.values()), "Tools")) as web:
+        page = web.handle_post("/run/items", "application/x-www-form-urlencoded", b"").body.decode()
+    assert "the result contains itself" in unescape(page)
+    assert "ValueError: after the loop" in page
+
+
+def test_max_upload_mb_limits_the_web_form_and_names_the_limit():
+    from fastapi.testclient import TestClient
+
+    from anyface.app import parse_server_options
+    from anyface.combined import create_combined_app
+    from anyface.rest import create_api
+
+    assert parse_server_options(["--web"], "app").max_upload_mb == 200
+    assert parse_server_options(["--web", "--api", "--max-upload-mb", "1"], "app").max_upload_mb == 1
+    for argv in (
+        ["--web", "--max-upload-mb", "0"],
+        ["--web", "--max-upload-mb", "-5"],
+        ["--mcp", "--max-upload-mb", "1"],
+        ["--mcp", "--http", "--max-upload-mb", "1"],
+    ):
+        with pytest.raises(SystemExit):
+            parse_server_options(argv, "app")
+
+    specs = list(make_app().specs.values())
+    limit = 1024 * 1024
+    with closing(WebApp(specs, "Tools", max_body=limit)) as web:
+        api = create_api(specs, "Tools", max_body=limit)
+        client = TestClient(create_combined_app(web, api), base_url="http://localhost")
+        too_large = client.post("/run/shout", data={"text": "x" * (limit + 1)})
+        assert too_large.status_code == 413
+        assert "limited to 1 MB" in too_large.text
+        assert "HI" in client.post("/run/shout", data={"text": "hi"}).text
+        assert client.post("/api/shout", json={"text": "x" * (limit + 1)}).status_code == 413
+
+
 def test_web_form_accepts_file_uploads():
     web = WebApp(list(make_app().specs.values()), "Tools")
     boundary = "XyZ"
@@ -415,7 +509,7 @@ def test_rest_api_validates_and_runs():
     assert client.post("/shout", json={"times": 3}).status_code == 422
     assert client.post("/shout", json={"text": "hi", "case": "sideways"}).status_code == 422
     assert client.post("/shout", json={"text": "hi"}, headers={"Host": "evil.example"}).status_code == 400
-    assert client.post("/shout", content='{"text": "hi"}', headers={"Content-Type": "text/plain"}).status_code == 422
+    assert client.post("/shout", content='{"text": "hi"}', headers={"Content-Type": "text/plain"}).status_code == 415
 
 
 def test_web_and_api_share_one_port():
@@ -594,7 +688,8 @@ def test_web_text_result_has_a_copy_button_and_the_page_script_is_the_only_one_a
         assert "script-src 'unsafe-inline'" not in csp
 
 
-def test_web_result_shows_matching_cli_and_curl_commands(capsys):
+def test_web_result_shows_matching_cli_and_curl_commands(capsys, monkeypatch):
+    monkeypatch.setattr("anyface.web.uses_powershell", lambda: False)
     import json
     import shlex
 
@@ -625,7 +720,8 @@ def test_web_result_shows_matching_cli_and_curl_commands(capsys):
         assert client.post("/api/shout", json=body).json() == {"result": "it's <b> it's <b>!"}
 
 
-def test_web_result_commands_follow_the_mode():
+def test_web_result_commands_follow_the_mode(monkeypatch):
+    monkeypatch.setattr("anyface.web.uses_powershell", lambda: False)
     specs = list(make_app().specs.values())
     form = b"text=-hi&exclaim=on"
 
@@ -667,12 +763,12 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
         page = web.handle_post("/run/picture", "application/x-www-form-urlencoded", b"").body.decode()
         assert '<img src="/download/' in page and 'download="result.png"' in page
         download = web.handle_get(re.search(r'href="(/download/[^"]+)"', page)[1])
-        assert download.body == png and download.headers[0][1].startswith("attachment")
+        assert download.file.read_bytes() == png and download.headers[0][1].startswith("attachment")
 
         page = web.handle_post("/run/split", "application/x-www-form-urlencoded", b"").body.decode()
         links = re.findall(r'href="(/download/[^"]+)" download="([^"]+)"', page)
         assert [name for _, name in links] == ["one.txt", "two.csv"]
-        assert [web.handle_get(link).body for link, _ in links] == [b"1", b"2"]
+        assert [web.handle_get(link).file.read_bytes() for link, _ in links] == [b"1", b"2"]
         assert "<pre>not a file</pre>" in page and "<img" not in page
 
 
@@ -998,7 +1094,7 @@ def test_dict_parameters_in_every_interface(capsys):
     capsys.readouterr()
     with pytest.raises(SystemExit):
         app.run(["--counts", "apples=many"])
-    assert "counts[apples]: invalid literal for int()" in capsys.readouterr().err
+    assert "counts[apples]: 'many' is not a whole number" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         app.run(["--counts", "apples"])
     assert "counts: expected key=value, got 'apples'" in capsys.readouterr().err

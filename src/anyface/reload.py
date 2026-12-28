@@ -18,7 +18,6 @@ def is_reload_child() -> bool:
 
 
 def watched_files(script: Path) -> list[Path]:
-    # Helper modules usually sit next to the script, so their edits count too.
     folder = script.resolve().parent
     return sorted({script.resolve(), *folder.glob("*.py")})
 
@@ -44,13 +43,12 @@ def run_reloader(
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     env = {**os.environ, CHILD_ENV: "1"}
-    child = subprocess.Popen(list(child_command), env=env)  # noqa: S603 - our own interpreter and arguments
+    child: subprocess.Popen[bytes] | None = subprocess.Popen(list(child_command), env=env)  # noqa: S603
     stamps = snapshot(watched_files(script))
     print(f"anyface: watching {script.resolve().parent} for changes", file=sys.stderr)
     try:
         while True:
             sleep(POLL_SECONDS)
-            # Rescanned each time, so a new helper file next to the script is picked up too.
             latest = snapshot(watched_files(script))
             changed = changed_files(stamps, latest)
             if not changed:
@@ -68,12 +66,11 @@ def run_reloader(
         stop(child)
 
 
-def stop(child: subprocess.Popen | None) -> None:
+def stop(child: subprocess.Popen[bytes] | None) -> None:
     if child is None or child.poll() is not None:
         return
     child.terminate()
     try:
-        # Waiting here frees the port before the next server starts on it.
         child.wait(timeout=5)
     except subprocess.TimeoutExpired:
         child.kill()
@@ -81,5 +78,4 @@ def stop(child: subprocess.Popen | None) -> None:
 
 
 def child_arguments(argv: Sequence[str]) -> list[str]:
-    # The watcher handles both flags itself; the restarted server must not reload or open a page again.
     return [arg for arg in argv if arg not in ("--reload", "--open")]

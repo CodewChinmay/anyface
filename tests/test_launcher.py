@@ -211,16 +211,21 @@ def test_api_modes_give_a_friendly_error_when_the_port_is_taken(capsys):
     import pytest
 
     from anyface.combined import serve_web_and_api
+    from anyface.options import ServerOptions
     from anyface.rest import serve_api
 
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         held.listen()
         port = held.getsockname()[1]
+        options = ServerOptions(port=port)
 
-        for serve in (serve_api, serve_web_and_api):
+        for serve in (
+            lambda: serve_api([], "title", options),
+            lambda: serve_web_and_api([], [], "title", options),
+        ):
             with pytest.raises(SystemExit) as exit_info:
-                serve([], "title", "127.0.0.1", port)
+                serve()
             message = str(exit_info.value)
             assert message.startswith(f"anyface: can't use port {port} (")
             assert message.endswith("Pick another one with --port.")
@@ -230,13 +235,14 @@ def test_api_modes_give_a_friendly_error_when_the_port_is_taken(capsys):
 
 
 def test_api_running_line_puts_brackets_round_an_ipv6_host(monkeypatch, capsys):
-    from anyface import rest, web
+    from anyface import rest
+    from anyface.options import ServerOptions
 
-    monkeypatch.setattr(web, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(rest, "check_port_free", lambda host, port: None)
     monkeypatch.setattr(rest, "create_api", lambda *args, **kwargs: object())
     monkeypatch.setattr(rest, "run_server", lambda *args, **kwargs: None)
 
-    rest.serve_api([], "title", "::1", 8000)
+    rest.serve_api([], "title", ServerOptions(host="::1"))
     assert "http://[::1]:8000" in capsys.readouterr().out
 
 

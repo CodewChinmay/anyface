@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from html import escape
+from pathlib import Path
+from typing import Any
+
+from anyface.output import frame_rows, to_jsonable, to_text
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
+MAX_TABLE_ROWS = 500
+
+Linker = Callable[["Path | bytes"], "tuple[str, str]"]
+
+
+def is_file_result(value: Any) -> bool:
+    return isinstance(value, (bytes, bytearray)) or (isinstance(value, Path) and value.is_file())
+
+
+def result_parts(result: Any, link: Linker) -> str:
+    if is_file_result(result):
+        return file_block(result, link)
+    if isinstance(result, (list, tuple)) and any(is_file_result(item) for item in result):
+        return "".join(file_block(item, link) if is_file_result(item) else text_block(item) for item in result)
+    rows = table_rows(result)
+    if rows is not None:
+        return f"{table_block(rows)}<details><summary>JSON</summary>{text_block(rows)}</details>"
+    return text_block(result)
+
+
+def file_block(result: Path | bytes, link: Linker) -> str:
+    address, name = link(result)
+    href, shown = escape(address), escape(name)
+    image = f'<img src="{href}" alt="{shown}">' if Path(name).suffix.lower() in IMAGE_SUFFIXES else ""
+    return f'<div class="file">{image}<a href="{href}" download="{shown}">Download {shown}</a></div>'
+
+
+def table_rows(result: Any) -> list[dict[Any, Any]] | None:
+    rows = frame_rows(result)
+    rows = result if rows is None else rows
+    if not isinstance(rows, (list, tuple)) or not rows or not all(isinstance(row, dict) for row in rows):
+        return None
+    keys = list(rows[0])
+    if not keys or any(set(row) != set(keys) for row in rows):
+        return None
+    return list(rows)
+
+
+def table_block(rows: list[dict[Any, Any]]) -> str:
+    keys = list(rows[0])
+    numeric = {key for key in keys if all(is_number(row[key]) or row[key] is None for row in rows)}
+    number_class = ' class="number"'
+    head = "".join(f'<th scope="col"{number_class if key in numeric else ""}>{escape(str(key))}</th>' for key in keys)
+    body = "".join("<tr>" + "".join(table_cell(row[key]) for key in keys) + "</tr>" for row in rows[:MAX_TABLE_ROWS])
+    note = ""
+    if len(rows) > MAX_TABLE_ROWS:
+        left_out = len(rows) - MAX_TABLE_ROWS
+        note = (
+            f'<p class="table-note">Showing the first {MAX_TABLE_ROWS} of {len(rows)} rows; '
+            f"{left_out} more are in the JSON.</p>"
+        )
+    return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
+
+
+def is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def table_cell(value: Any) -> str:
+    plain = to_jsonable(value)
+    if plain is None:
+        return "<td></td>"
+    if is_number(plain):
+        return f'<td class="number">{escape(str(plain))}</td>'
+    text = plain if isinstance(plain, str) else json.dumps(plain, ensure_ascii=False)
+    return f"<td>{escape(text)}</td>"
+
+
+def text_block(value: Any) -> str:
+    text = to_text(value)
+    if text is None:
+        return "<p>Done.</p>"
+    return (
+        f'<div class="output"><pre>{escape(text)}</pre>'
+        '<button type="button" class="copy" hidden>Copy</button>'
+        '<span class="copy-status sr-only" role="status"></span></div>'
+    )
+
+
+def error_box(message: str) -> str:
+    return f'<section class="card result error"><h2>Error</h2><pre>{escape(message)}</pre></section>'

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>$title</title>
 $head
 <style>
@@ -10,9 +11,11 @@ $head
     --bg: #f6f7f9;
     --card: #ffffff;
     --text: #1d2330;
-    --muted: #667085;
+    --muted: #5b6474;
     --line: #d9dde5;
+    --control: #868e9c;
     --accent: #3b5bdb;
+    --on-accent: #ffffff;
     --error: #c92a2a;
     --error-bg: #fff5f5;
   }
@@ -21,10 +24,12 @@ $head
       --bg: #14161b;
       --card: #1c1f26;
       --text: #e7e9ee;
-      --muted: #98a0b0;
+      --muted: #a3abba;
       --line: #2e333d;
-      --accent: #7b93ff;
-      --error: #ff8787;
+      --control: #6b7485;
+      --accent: #91a5ff;
+      --on-accent: #10131a;
+      --error: #ff9b9b;
       --error-bg: #2a1a1c;
     }
   }
@@ -36,8 +41,9 @@ $head
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
   }
   main { max-width: 680px; margin: 0 auto; padding: 40px 20px 64px; }
-  header a { color: var(--muted); text-decoration: none; font-size: 13px; }
-  h1 { font-size: 24px; margin: 4px 0 4px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header a { color: var(--muted); font-size: 13px; }
+  h1 { font-size: 24px; line-height: 1.3; margin: 4px 0; overflow-wrap: anywhere; }
   .description { color: var(--muted); margin: 0 0 24px; white-space: pre-line; }
   .card {
     background: var(--card);
@@ -46,28 +52,32 @@ $head
     padding: 24px;
     margin-bottom: 20px;
   }
-  .field { margin-bottom: 18px; }
+  .field { margin-bottom: 18px; min-width: 0; }
   fieldset.model { border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px 0; }
   fieldset.model legend { font-weight: 600; padding: 0 6px; }
   label, .field-label { display: block; font-weight: 600; margin-bottom: 4px; }
   label.choice { display: flex; gap: 8px; align-items: center; font-weight: 400; }
   .help { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
   .required { color: var(--error); }
-  input[type=text], input[type=number], select, textarea {
+  input:not([type=checkbox], [type=file]), select, textarea {
     width: 100%;
     padding: 8px 10px;
     font: inherit;
     color: inherit;
     background: var(--bg);
-    border: 1px solid var(--line);
+    border: 1px solid var(--control);
     border-radius: 6px;
   }
+  input[type=file] { max-width: 100%; font: inherit; }
+  .field [aria-invalid] { border-color: var(--error); }
   textarea { min-height: 90px; resize: vertical; }
-  .checkbox label { display: flex; gap: 8px; align-items: center; font-weight: 600; }
-  .field-error { color: var(--error); font-size: 13px; margin-top: 4px; }
+  textarea.code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 13px; }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  .checkbox label { display: flex; gap: 8px; align-items: center; }
+  .field-error { color: var(--error); font-size: 13px; margin: 4px 0 0; }
   button {
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     border: 0;
     border-radius: 6px;
     padding: 10px 20px;
@@ -75,15 +85,17 @@ $head
     font-weight: 600;
     cursor: pointer;
   }
+  button[aria-disabled=true] { opacity: .7; cursor: progress; }
   .result h2 { font-size: 16px; margin: 0 0 12px; }
   pre {
     margin: 0;
     padding: 12px;
     background: var(--bg);
+    color: var(--text);
     border-radius: 6px;
     overflow-x: auto;
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
   }
   .result img { max-width: 100%; border-radius: 6px; display: block; margin-bottom: 8px; }
   .result .file + .file, .result .file + .output, .result .output + .file { margin-top: 16px; }
@@ -100,20 +112,25 @@ $head
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
   .result a { color: var(--accent); }
   .commands { margin-top: 16px; }
-  progress { display: block; width: 100%; height: 12px; margin: 4px 0 12px; accent-color: var(--accent); }
   .commands h3 { font-size: 14px; margin: 0 0 8px; }
   .commands p { color: var(--muted); font-size: 13px; margin: 12px 0 6px; }
-  .error { border-color: var(--error); background: var(--error-bg); color: var(--error); }
+  progress { display: block; width: 100%; height: 12px; margin: 4px 0 12px; accent-color: var(--accent); }
+  .error { border-color: var(--error); background: var(--error-bg); }
+  .error h2 { color: var(--error); }
   .functions a { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--accent); font-weight: 600; text-decoration: none; }
+  .functions a:hover { text-decoration: underline; }
   .functions a:last-child { border-bottom: 0; }
   .functions span { display: block; color: var(--muted); font-weight: 400; font-size: 13px; }
   footer { color: var(--muted); font-size: 12px; text-align: center; }
+  footer form { margin-top: 8px; }
+  footer button { background: none; color: var(--muted); font-size: 12px; font-weight: 400; padding: 4px 8px; text-decoration: underline; }
+  @media (max-width: 480px) { main { padding-top: 24px; } .card { padding: 16px; } }
 </style>
 </head>
 <body>
 <main>
 $body
-<footer>Made with anyface</footer>
+<footer>Made with anyface$footer</footer>
 </main>
 </body>
 </html>

@@ -1,4 +1,6 @@
 import json
+import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -73,6 +75,30 @@ def test_serve_api_and_web_and_api_together():
 def test_serve_needs_web_or_api():
     with pytest.raises(ValueError, match="web=True, api=True, or both"):
         make_app().serve(port=0)
+
+
+def test_serve_web_refuses_uploads_over_the_max_upload_mb_limit():
+    app = make_app()
+    with app.serve(web=True, port=0, max_upload_mb=1) as server:
+        body = urllib.parse.urlencode({"text": "x" * (1024 * 1024 + 1)}).encode()
+        request = urllib.request.Request(server.url + "/run/shout", data=body, method="POST")
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=5)
+        assert error.value.code == 413
+        assert "limited to 1 MB" in error.value.read().decode()
+
+
+def test_a_refused_upload_is_answered_even_while_it_is_still_being_sent():
+    def status(headers: dict[str, str]) -> int:
+        request = urllib.request.Request(server.url + "/run/shout", data=b"x" * 8_000_000, headers=headers)
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=10)
+        return error.value.code
+
+    with make_app().serve(web=True, port=0, max_upload_mb=1) as server:
+        assert [status({}) for _ in range(5)] == [413] * 5
+        assert [status({"Origin": "https://evil.example"}) for _ in range(5)] == [403] * 5
+        assert "Shout" in get(server.url + "/")
 
 
 def test_serve_keeps_the_token_and_public_warning(monkeypatch, capsys):

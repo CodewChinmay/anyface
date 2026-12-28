@@ -12,7 +12,6 @@ STOP_TIMEOUT_SECONDS = 5.0
 
 
 class RunningServer:
-    # The handle serve() returns: where the server is, and how to stop it and free its port.
     def __init__(self, url: str, stop: Callable[[], None]) -> None:
         self.url = url
         self._stop = stop
@@ -42,12 +41,10 @@ def port_error(port: int, error: OSError | None = None) -> RuntimeError:
 
 
 def bind_socket(host: str, port: int) -> socket.socket:
-    # Bound here, before the server starts, so a taken port is a clear error
-    # instead of a traceback from a background thread, and port 0 is resolved.
     infos = socket.getaddrinfo(host or None, port, type=socket.SOCK_STREAM)
     family, socktype, proto, _, sockaddr = infos[0]
     sock = socket.socket(family, socktype, proto)
-    if os.name != "nt":  # on Windows this would let a second server take the same port
+    if os.name != "nt":
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         sock.bind(sockaddr)
@@ -79,24 +76,25 @@ def start_uvicorn(
     def run() -> None:
         try:
             server.run(sockets=[sock])
-        except BaseException as error:  # uvicorn raises SystemExit when it cannot start
+        except BaseException as error:
             failures.append(error)
+
+    def give_up() -> None:
+        sock.close()
+        if on_stop is not None:
+            on_stop()
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     deadline = time.monotonic() + START_TIMEOUT_SECONDS
     while not server.started:
         if failures or not thread.is_alive():
-            sock.close()
-            if on_stop is not None:
-                on_stop()
+            give_up()
             raise port_error(port) from None
         if time.monotonic() > deadline:
             server.should_exit = True
             thread.join(STOP_TIMEOUT_SECONDS)
-            sock.close()
-            if on_stop is not None:
-                on_stop()
+            give_up()
             raise RuntimeError(f"anyface: the server on port {port} did not start in time.") from None
         time.sleep(0.02)
 

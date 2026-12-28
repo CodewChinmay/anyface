@@ -1,0 +1,231 @@
+import asyncio
+import json
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from enum import Enum
+from typing import Annotated, Literal
+from urllib.parse import urlencode
+
+import pytest
+
+from anyface import App, Limits
+from anyface.output import to_json, to_jsonable
+from anyface.web import WebApp
+
+pytest.importorskip("fastapi")
+pytest.importorskip("mcp")
+
+BLOCKED = "refused"
+
+
+class Color(Enum):
+    red = 1
+    blue = 2
+
+
+@dataclass
+class Size:
+    width: Annotated[int, Limits(ge=1)]
+    height: int = 600
+
+
+@dataclass
+class Thumbnail:
+    size: Size
+    label: str = "small"
+
+
+class Everywhere:
+    def __init__(self, func) -> None:
+        self.seen = []
+        self.app = App()
+        self.app(func)
+        self.spec = next(iter(self.app.specs.values()))
+        self.name = self.spec.name
+
+    def cli(self, words: list[str], capsys):
+        try:
+            result = self.app.run(words, prog="tool")
+        except SystemExit:
+            return BLOCKED
+        finally:
+            capsys.readouterr()
+        return to_jsonable(result)
+
+    def web(self, fields: list[tuple[str, str]]):
+        with closing(WebApp([self.spec], "Tool")) as web:
+            body = urlencode(fields).encode()
+            page = web.handle_post(f"/run/{self.name}", "application/x-www-form-urlencoded", body)
+            if b'class="field-error"' in page.body:
+                return BLOCKED
+            (job,) = web.jobs.values()
+            assert job.run.state == "done", job.run.error
+            return to_jsonable(job.run.result)
+
+    def api(self, arguments: dict):
+        from fastapi.testclient import TestClient
+
+        from anyface.rest import create_api
+
+        client = TestClient(create_api([self.spec], "Tool"), base_url="http://localhost")
+        response = client.post(f"/{self.name}", json=arguments)
+        return BLOCKED if response.status_code == 422 else response.json()["result"]
+
+    def mcp(self, arguments: dict):
+        from anyface.mcp_server import create_mcp
+
+        server = create_mcp([self.spec], "Tool")
+        try:
+            result = asyncio.run(server.call_tool(self.name, arguments))
+        except Exception as error:
+            assert type(error).__name__ == "ToolError"
+            return BLOCKED
+        content = getattr(result, "content", None) or result[0]
+        text = content[0].text
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text
+
+
+def echo_number(value: Annotated[int, Limits(ge=1, le=10)], twice: bool = False) -> int:
+    return value * 2 if twice else value
+
+
+def echo_choice(color: Color, mode: Literal["fast", "best"] = "fast") -> list:
+    return [color.name, mode]
+
+
+def echo_model(thumb: Thumbnail) -> Thumbnail:
+    return thumb
+
+
+def echo_lists(names: list[str], scores: list[int]) -> dict:
+    return {"names": names, "scores": scores}
+
+
+def echo_moment(day: date, length: timedelta = timedelta(minutes=5), price: Decimal = Decimal("1.50")) -> list:
+    return [day, length, price]
+
+
+def echo_pairs(counts: dict[str, int], corner: tuple[int, int] = (1, 2)) -> dict:
+    return {"counts": counts, "corner": corner}
+
+
+CASES = [
+    (echo_number, ["5"], [("value", "5")], {"value": 5}, 5),
+    (echo_number, ["5", "--twice"], [("value", "5"), ("twice", "on")], {"value": 5, "twice": True}, 10),
+    (echo_number, ["11"], [("value", "11")], {"value": 11}, BLOCKED),
+    (echo_number, ["five"], [("value", "five")], {"value": "five"}, BLOCKED),
+    (echo_number, ["1.5"], [("value", "1.5")], {"value": 1.5}, BLOCKED),
+    (echo_number, [], [], {}, BLOCKED),
+    (echo_choice, ["blue"], [("color", "blue"), ("mode", "fast")], {"color": "blue"}, ["blue", "fast"]),
+    (echo_choice, ["green"], [("color", "green"), ("mode", "fast")], {"color": "green"}, BLOCKED),
+    (
+        echo_model,
+        ["--thumb-size-width", "3"],
+        [("thumb.size.width", "3")],
+        {"thumb": {"size": {"width": 3}}},
+        {"size": {"width": 3, "height": 600}, "label": "small"},
+    ),
+    (
+        echo_model,
+        ["--thumb-size-width", "0"],
+        [("thumb.size.width", "0")],
+        {"thumb": {"size": {"width": 0}}},
+        BLOCKED,
+    ),
+    (
+        echo_lists,
+        ["a", "b", "--scores", "1", "2"],
+        [("names", "a\nb"), ("scores", "1\n2")],
+        {"names": ["a", "b"], "scores": [1, 2]},
+        {"names": ["a", "b"], "scores": [1, 2]},
+    ),
+    (
+        echo_moment,
+        ["2026-12-28", "--length", "PT1H"],
+        [("day", "2026-12-28"), ("length", "PT1H"), ("price", "1.50")],
+        {"day": "2026-12-28", "length": "PT1H"},
+        ["2026-12-28", "PT1H", "1.50"],
+    ),
+    (echo_moment, ["28/12/2026"], [("day", "28/12/2026")], {"day": "28/12/2026"}, BLOCKED),
+    (
+        echo_pairs,
+        ["--counts", "a=1", "--corner", "3", "4"],
+        [("counts", "a=1"), ("corner.1", "3"), ("corner.2", "4")],
+        {"counts": {"a": 1}, "corner": [3, 4]},
+        {"counts": {"a": 1}, "corner": [3, 4]},
+    ),
+]
+
+
+@pytest.mark.parametrize(("func", "words", "fields", "arguments", "expected"), CASES)
+def test_every_interface_accepts_refuses_and_returns_the_same(func, words, fields, arguments, expected, capsys):
+    tool = Everywhere(func)
+    outcomes = {
+        "cli": tool.cli(words, capsys),
+        "web": tool.web(fields),
+        "api": tool.api(arguments),
+        "mcp": tool.mcp(arguments),
+    }
+    assert outcomes == dict.fromkeys(outcomes, expected)
+
+
+def test_command_line_help_names_every_input(capsys):
+    app = App()
+
+    @app
+    def tool(
+        mode: Literal["a", "b"],
+        pair: tuple[int, str],
+        lines: list[Size],
+        thumb: Thumbnail,
+        ratio: Annotated[float, "Take 50% of it."] = 0.5,
+        name: str = "",
+    ):
+        pass
+
+    with pytest.raises(SystemExit) as stopped:
+        app.run(["--help"], prog="tool")
+    text = " ".join(capsys.readouterr().out.split())
+    assert stopped.value.code == 0
+    assert "{a,b} pair pair lines [lines ...]" in text and "--thumb-size-width WIDTH" in text
+    assert "lines (format: JSON)" in text and "Take 50% of it. (default: 0.5)" in text
+    assert "(default: )" not in text
+
+
+def test_functions_stay_out_of_interfaces_they_do_not_name():
+    app = App()
+
+    @app(interfaces="cli")
+    def private():
+        pass
+
+    @app(interfaces=["web", "api"], name="public_name", description="Shown everywhere.")
+    def shared():
+        pass
+
+    assert [spec.name for spec in app.specs_for("cli")] == ["private"]
+    assert [spec.name for spec in app.specs_for("api")] == ["public_name"]
+    with pytest.raises(SystemExit, match="'mcp'"):
+        app.specs_for("mcp")
+    with pytest.raises(ValueError, match="interfaces must name"):
+        app(interfaces=["gui"])(shared)
+
+
+def test_results_of_scientific_types_are_written_as_plain_json():
+    numpy = pytest.importorskip("numpy")
+    pandas = pytest.importorskip("pandas")
+    assert json.loads(to_json(numpy.array([[1, 2], [3, 4]]))) == [[1, 2], [3, 4]]
+    assert json.loads(to_json({"n": numpy.int64(3), "bad": float("nan")})) == {"n": 3, "bad": None}
+    assert json.loads(to_json(pandas.DataFrame({"a": [1, 2]}))) == [{"a": 1}, {"a": 2}]
+
+
+def test_a_result_that_contains_itself_is_a_clear_error():
+    loop = []
+    loop.append(loop)
+    with pytest.raises(ValueError, match="contains itself"):
+        to_json(loop)

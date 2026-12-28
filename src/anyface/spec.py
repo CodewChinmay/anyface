@@ -1,128 +1,45 @@
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import dataclasses
-import enum
+import collections.abc
+import functools
 import inspect
 import re
-import types
+import sys
 import typing
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
-from pathlib import Path
-from typing import Any
-from uuid import UUID
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
+from anyface.convert import choice_label, convert_value
+from anyface.docstrings import parse_docstring
+from anyface.errors import ConversionError, UnsupportedTypeError
+from anyface.params import CONTAINERS, EMPTY, OUTPUT, Param, build_param, unwrap
 from anyface.progress import Progress
 
-EMPTY = inspect.Parameter.empty
+if TYPE_CHECKING:
+    from anyface.execution import Execution
 
-SIMPLE_KINDS = {
-    str: "str",
-    int: "int",
-    float: "float",
-    bool: "bool",
-    Path: "path",
-    datetime: "datetime",
-    date: "date",
-    Decimal: "decimal",
-    UUID: "uuid",
-}
-LIST_ITEM_KINDS = {"str", "int", "float", "path", "choice", "date", "datetime"}
-DICT_VALUE_KINDS = {"str", "int", "float", "bool"}
-# These all arrive as a list of values; the function gets back the container it asked for.
-CONTAINERS = (list, tuple, set, frozenset)
+__all__ = [
+    "CONTAINERS",
+    "ConversionError",
+    "FunctionSpec",
+    "Param",
+    "UnsupportedTypeError",
+    "build_spec",
+    "choice_label",
+    "convert_value",
+    "option_name",
+]
 
-TRUE_WORDS = {"true", "yes", "y", "1", "on"}
-FALSE_WORDS = {"false", "no", "n", "0", "off"}
-DATETIME_FRACTION = re.compile(r"^(\d{4}-\d{2}-\d{2}.\d{2}:\d{2}:\d{2})[.,]([0-9]+)")
-DATE_THEN_OFFSET = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{8})[+\-Zz]")
-
-
-class ConversionError(ValueError):
-    pass
-
-
-class UnsupportedTypeError(TypeError):
-    pass
-
-
-@dataclass(frozen=True)
-class Param:
-    name: str
-    kind: str
-    base_type: Any
-    default: Any = EMPTY
-    help: str = ""
-    choices: tuple[Any, ...] = ()
-    item_kind: str | None = None
-    optional: bool = False
-    container: type = list
-    # The inputs of a dataclass or Pydantic model parameter, one per field.
-    fields: tuple[Param, ...] = ()
-
-    @property
-    def required(self) -> bool:
-        return self.default is EMPTY
-
-    @property
-    def choice_labels(self) -> list[str]:
-        return [choice_label(choice) for choice in self.choices]
-
-    def convert(self, value: Any) -> Any:
-        if self.kind == "model":
-            return self.build_model(value)
-        if self.kind == "list":
-            items = value if isinstance(value, CONTAINERS) else [value]
-            return self.container(convert_value(item, self.item_kind, self.name, self.choices) for item in items)
-        if self.kind == "dict":
-            return self.build_dict(value)
-        return convert_value(value, self.kind, self.name, self.choices)
-
-    def build_dict(self, value: Any) -> dict[str, Any]:
-        # A JSON object arrives as a dict; the command line and the web form send "key=value" lines.
-        pairs = value.items() if isinstance(value, dict) else [self.split_pair(line) for line in as_lines(value)]
-        return {str(key): convert_value(item, self.item_kind, f"{self.name}[{key}]") for key, item in pairs}
-
-    def split_pair(self, line: str) -> tuple[str, str]:
-        key, sign, item = line.partition("=")
-        if not sign:
-            raise ConversionError(f"{self.name}: expected key=value, got {line!r}")
-        if not key.strip():
-            raise ConversionError(f"{self.name}: a key is missing before the = in {line!r}")
-        return key.strip(), item.strip()
-
-    def build_model(self, value: Any) -> Any:
-        if isinstance(value, self.base_type):
-            return value
-        if hasattr(value, "model_dump"):
-            # The MCP SDK passes nested objects on as the validated schema model, not as a dict.
-            value = value.model_dump()
-        if not isinstance(value, dict):
-            names = ", ".join(field.name for field in self.fields)
-            raise ConversionError(f"{self.name}: expected an object with the fields {names}")
-
-        values = {}
-        for field in self.fields:
-            if field.name in value:
-                given = value[field.name]
-                try:
-                    values[field.name] = None if given is None else field.convert(given)
-                except ConversionError as error:
-                    raise ConversionError(f"{self.name}.{error}") from None
-            elif isinstance(self.default, self.base_type):
-                values[field.name] = getattr(self.default, field.name)
-            elif field.required:
-                raise ConversionError(f"{self.name}.{field.name}: this field is required")
-            # Otherwise the class fills in its own default, so a default_factory still makes a fresh value.
-        try:
-            return self.base_type(**values)
-        except (TypeError, ValueError) as error:
-            # A __post_init__ check or a Pydantic validator can still refuse the values.
-            raise ConversionError(model_error(self.name, error)) from None
+INTERFACES = ("cli", "web", "api", "mcp")
+STREAM_TYPES = (
+    collections.abc.Iterator,
+    collections.abc.Iterable,
+    collections.abc.Generator,
+    collections.abc.AsyncIterator,
+    collections.abc.AsyncIterable,
+    collections.abc.AsyncGenerator,
+)
 
 
 @dataclass(frozen=True)
@@ -132,11 +49,18 @@ class FunctionSpec:
     summary: str
     description: str
     params: tuple[Param, ...]
-    # The parameter typed Progress, if any. anyface fills it in, so it is not one of the inputs in params.
     progress_param: str | None = None
-    # A generator function (def ... yield, or async def ... yield) streams its items one by one.
     is_generator: bool = False
     is_async_generator: bool = False
+    returns: Param | None = None
+    positional: tuple[str, ...] = ()
+    variadic: str | None = None
+    is_async: bool = False
+    timeout: float | None = None
+    interfaces: frozenset[str] = frozenset(INTERFACES)
+    read_only: bool | None = None
+    destructive: bool | None = None
+    idempotent: bool | None = None
 
     @property
     def cli_name(self) -> str:
@@ -147,424 +71,211 @@ class FunctionSpec:
         return self.is_generator or self.is_async_generator
 
     def start(self, values: dict[str, Any], progress: Progress | None = None) -> Any:
+        values = dict(values)
         if self.progress_param:
-            values = {**values, self.progress_param: progress or Progress()}
+            values[self.progress_param] = progress or Progress()
+        extra = values.pop(self.variadic, ()) if self.variadic else ()
+        if extra or any(name in self.positional for name in values):
+            defaults = {param.name: param.default for param in self.params}
+            given = [name for name in self.positional if name in values]
+            needed = self.positional if extra else self.positional[: self.positional.index(given[-1]) + 1]
+            args = [values.pop(name) if name in values else defaults[name] for name in needed]
+            return self.func(*args, *extra, **values)
         return self.func(**values)
 
-    def iterate(self, values: dict[str, Any], progress: Progress | None = None) -> typing.Iterator[Any]:
-        result = self.start(values, progress)
-        if inspect.isasyncgen(result):
-            yield from drain_async_generator(result)
-        else:
-            yield from result
+    def iterate(self, values: dict[str, Any], progress: Progress | None = None) -> Iterator[Any]:
+        return self.execution(values, progress).iterate()
 
     def call(self, values: dict[str, Any], progress: Progress | None = None) -> Any:
-        result = self.start(values, progress)
-        if inspect.isasyncgen(result):
-            return list(drain_async_generator(result))
-        if inspect.isgenerator(result):
-            return list(result)
-        if inspect.isawaitable(result):
-            result = asyncio.run(result)
-        return result
+        from anyface.execution import outside_loop
+
+        call = self.execution(values, progress).call
+        return outside_loop(call) if self.is_async else call()
+
+    def execution(self, values: dict[str, Any], progress: Progress | None = None) -> Execution:
+        from anyface.execution import Execution
+
+        execution = Execution(self, values)
+        if progress is not None:
+            execution.progress = progress
+        return execution
 
 
-def as_lines(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [line for line in value.splitlines() if line.strip()]
-    if isinstance(value, CONTAINERS):
-        return [str(line) for line in value]
-    raise ConversionError(f"expected key=value pairs, got {value!r}")
+def build_spec(
+    func: Callable[..., Any],
+    name: str | None = None,
+    description: str | None = None,
+    *,
+    timeout: float | None = None,
+    interfaces: Iterable[str] = INTERFACES,
+    read_only: bool | None = None,
+    destructive: bool | None = None,
+    idempotent: bool | None = None,
+) -> FunctionSpec:
+    target = signature_source(func)
+    name = name or function_name(func)
+    if not name.isidentifier():
+        raise ValueError(f"{name!r} can't be used as a name. Use letters, digits and underscores.")
+    if timeout is not None and not timeout > 0:
+        raise ValueError(f"{name}(): timeout must be more than 0 seconds, not {timeout!r}.")
+    shown_in = frozenset([interfaces] if isinstance(interfaces, str) else interfaces)
+    if not shown_in or not shown_in <= set(INTERFACES):
+        raise ValueError(f"{name}(): interfaces must name one or more of {', '.join(INTERFACES)}.")
+    signature = inspect.signature(func)
+    hints = type_hints(target, name, [*signature.parameters])
+    intro, docstring_help = parse_docstring(description or documentation(func, target))
+    if description:
+        docstring_help = {**parse_docstring(documentation(func, target))[1], **docstring_help}
 
-
-def drain_async_generator(result: typing.AsyncIterator[Any]) -> typing.Iterator[Any]:
-    # One loop for the whole stream, so the generator keeps its state between items.
-    loop = asyncio.new_event_loop()
-    try:
-        while True:
-            try:
-                yield loop.run_until_complete(result.__anext__())
-            except StopAsyncIteration:
-                return
-    finally:
-        # Closing runs the generator's own cleanup; a failure there must not hide the real result.
-        with contextlib.suppress(Exception):
-            loop.run_until_complete(result.aclose())
-        loop.close()
-
-
-def build_spec(func: Callable[..., Any]) -> FunctionSpec:
-    intro, docstring_help = parse_docstring(func.__doc__)
-    try:
-        hints = typing.get_type_hints(func, include_extras=True)
-    except NameError as error:
-        raise UnsupportedTypeError(f"{func.__name__}(): a type hint could not be resolved ({error}).") from None
-    params = []
-    progress_param = None
-
-    for parameter in inspect.signature(func).parameters.values():
-        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+    params: list[Param] = []
+    positional: list[str] = []
+    positional_only: list[str] = []
+    progress_param = variadic = None
+    for parameter in signature.parameters.values():
+        if parameter.kind is parameter.VAR_KEYWORD:
             raise UnsupportedTypeError(
-                f"{func.__name__}() uses *{parameter.name}. anyface needs named parameters "
-                "so every interface can show the same inputs."
+                f"{name}() uses **{parameter.name}. anyface needs named parameters so every interface can show "
+                "the same inputs. A dict parameter can take any keys."
             )
+        if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD):
+            positional.append(parameter.name)
         if parameter.kind is parameter.POSITIONAL_ONLY:
-            raise UnsupportedTypeError(
-                f"{func.__name__}() has a positional-only parameter '{parameter.name}'. "
-                "anyface passes every value by name, so remove the '/' from the signature."
-            )
+            positional_only.append(parameter.name)
         annotation = hints.get(parameter.name, EMPTY)
-        if split_annotated(annotation)[0] is Progress:
+        if unwrap(annotation)[0] is Progress:
             progress_param = parameter.name
             continue
-        params.append(build_param(parameter, annotation, docstring_help.get(parameter.name, "")))
+        help_text = docstring_help.get(parameter.name, "")
+        if parameter.kind is parameter.VAR_POSITIONAL:
+            variadic = parameter.name
+            params.append(build_variadic(parameter.name, annotation, help_text))
+            continue
+        params.append(build_param(parameter.name, annotation, parameter.default, help_text))
 
-    check_flags_are_unique(func.__name__, params)
-    summary = intro.split("\n\n")[0].replace("\n", " ").strip()
+    check_flags_are_unique(name, params)
+    is_generator = inspect.isgeneratorfunction(target)
+    is_async_generator = inspect.isasyncgenfunction(target)
     return FunctionSpec(
-        func.__name__,
+        name,
         func,
-        summary,
+        intro.split("\n\n")[0].replace("\n", " ").strip(),
         intro,
         tuple(params),
         progress_param,
-        is_generator=inspect.isgeneratorfunction(func),
-        is_async_generator=inspect.isasyncgenfunction(func),
+        is_generator=is_generator,
+        is_async_generator=is_async_generator,
+        returns=build_returns(hints.get("return", EMPTY), is_generator or is_async_generator),
+        positional=tuple(positional if variadic else positional_only),
+        variadic=variadic,
+        is_async=is_async_generator or inspect.iscoroutinefunction(target),
+        timeout=timeout,
+        interfaces=shown_in,
+        read_only=read_only,
+        destructive=destructive,
+        idempotent=idempotent,
     )
 
 
-def option_name(param: Param, owner: Param | None = None) -> str:
-    # A model's fields become options named after the parameter, such as --size-width.
-    name = f"{owner.name}_{param.name}" if owner else param.name
+def build_variadic(name: str, annotation: Any, help_text: str) -> Param:
+    item, metadata = unwrap(annotation)
+    annotated: Any = typing.Annotated[(item, *metadata)] if metadata else item
+    container: Any = tuple if annotation is EMPTY else tuple.__class_getitem__((annotated, ...))
+    param = build_param(name, container, (), help_text)
+    item_help = param.item.help if param.item else ""
+    return replace(param, variadic=True, help=item_help or param.help)
+
+
+def build_returns(annotation: Any, streams: bool) -> Param | None:
+    annotation, _ = unwrap(annotation)
+    if streams:
+        args = typing.get_args(annotation)
+        annotation = args[0] if args and typing.get_origin(annotation) in STREAM_TYPES else EMPTY
+    if annotation is EMPTY or annotation is Any:
+        return None
+    if annotation is None or annotation is type(None):
+        return Param("result", "none", None)
+    try:
+        return build_param("result", annotation, scope=OUTPUT)
+    except UnsupportedTypeError:
+        return None
+
+
+def signature_source(func: Callable[..., Any]) -> Any:
+    while isinstance(func, functools.partial):
+        func = func.func
+    if not inspect.isroutine(func) and not inspect.isclass(func) and callable(func):
+        return type(func).__call__
+    return func
+
+
+def function_name(func: Any) -> str:
+    while isinstance(func, functools.partial):
+        func = func.func
+    name = getattr(func, "__name__", None)
+    if name is None:
+        return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", type(func).__name__).lower()
+    return "function" if name == "<lambda>" else str(name)
+
+
+def documentation(func: Any, target: Any) -> str | None:
+    text: str | None = target.__doc__
+    if isinstance(func, functools.partial) or func is target:
+        return text
+    return text or type(func).__doc__
+
+
+def type_hints(target: Any, name: str, params: list[str]) -> dict[str, Any]:
+    try:
+        return typing.get_type_hints(target, include_extras=True)
+    except (NameError, AttributeError, TypeError):
+        pass
+    hints: dict[str, Any] = {}
+    for key in [*params, "return"]:
+        try:
+            hints.update(single_hint(target, key))
+        except (NameError, AttributeError, TypeError) as error:
+            if key != "return":
+                raise UnsupportedTypeError(
+                    f"{name}(): the type hint of '{key}' could not be resolved ({error})."
+                ) from None
+    return hints
+
+
+def single_hint(target: Any, key: str) -> dict[str, Any]:
+    source = inspect.unwrap(target)
+    annotations = raw_annotations(source)
+    if key not in annotations:
+        return {}
+    holder = type("Holder", (), {"__annotations__": {key: annotations[key]}})
+    return typing.get_type_hints(holder, getattr(source, "__globals__", {}), None, include_extras=True)
+
+
+def raw_annotations(source: Any) -> dict[str, Any]:
+    if sys.version_info >= (3, 14):
+        import annotationlib
+
+        return dict(annotationlib.get_annotations(source, format=annotationlib.Format.FORWARDREF))
+    return dict(getattr(source, "__annotations__", {}))
+
+
+def option_name(param: Param, owner: str = "") -> str:
+    name = f"{owner}_{param.name}" if owner else param.name
     return "--" + name.replace("_", "-")
+
+
+def option_params(param: Param, owner: str = "") -> Iterator[tuple[str, Param]]:
+    if param.kind != "model":
+        yield option_name(param, owner), param
+        return
+    for field in param.fields:
+        yield from option_params(field, f"{owner}_{param.name}" if owner else param.name)
 
 
 def check_flags_are_unique(function: str, params: list[Param]) -> None:
     seen: set[str] = set()
     for param in params:
-        for flag in [option_name(param), *(option_name(field, param) for field in param.fields)]:
+        flags = {option_name(param), *(flag for flag, _ in option_params(param))}
+        for flag in sorted(flags):
             if flag in seen:
                 raise UnsupportedTypeError(f"{function}(): two inputs would both use the option {flag}.")
             seen.add(flag)
-
-
-def build_param(parameter: inspect.Parameter, annotation: Any, docstring_help: str) -> Param:
-    annotation, outer_help = split_annotated(annotation)
-    if annotation is EMPTY or annotation is Any:
-        annotation = infer_type(parameter.default)
-
-    annotation, optional = split_optional(annotation)
-    # Optional[Annotated[str, "help"]] keeps its help text inside the Optional.
-    annotation, inner_help = split_annotated(annotation)
-    help_text = outer_help or inner_help or docstring_help
-    if is_model(annotation):
-        fields = model_params(annotation, parameter.name, parameter.default)
-        return Param(
-            parameter.name, "model", annotation, parameter.default, help_text, optional=optional, fields=fields
-        )
-    kind, base_type, choices, item_kind = classify(annotation, parameter.name)
-
-    return Param(
-        name=parameter.name,
-        kind=kind,
-        base_type=base_type,
-        default=parameter.default,
-        help=help_text,
-        choices=choices,
-        item_kind=item_kind,
-        optional=optional,
-        container=container_of(annotation) if kind == "list" else list,
-    )
-
-
-def model_error(name: str, error: Exception) -> str:
-    # Pydantic lists each problem with where it happened; one short line per problem reads better.
-    problems = error.errors() if hasattr(error, "errors") else None
-    if not problems:
-        return f"{name}: {error}"
-    return "; ".join(f"{'.'.join(map(str, [name, *problem['loc']]))}: {problem['msg']}" for problem in problems)
-
-
-def is_model(annotation: Any) -> bool:
-    if not inspect.isclass(annotation):
-        return False
-    # Pydantic models are recognised by their methods, so the core never has to import pydantic.
-    return dataclasses.is_dataclass(annotation) or (
-        hasattr(annotation, "model_fields") and hasattr(annotation, "model_validate")
-    )
-
-
-def model_params(model: type, owner: str, default: Any) -> tuple[Param, ...]:
-    # With a model instance as the default, its values become the fields' defaults.
-    instance = default if isinstance(default, model) else None
-    params = []
-    for name, annotation, field_default, help_text in model_fields(model):
-        if instance is not None:
-            field_default = getattr(instance, name)
-        field = build_param(
-            inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=field_default), annotation, help_text
-        )
-        if field.kind == "model":
-            raise UnsupportedTypeError(
-                f"Parameter '{owner}': {model.__name__}.{name} is a model too, and models inside models "
-                "are not supported yet."
-            )
-        params.append(field)
-    return tuple(params)
-
-
-def model_fields(model: type) -> list[tuple[str, Any, Any, str]]:
-    if dataclasses.is_dataclass(model):
-        hints = typing.get_type_hints(model, include_extras=True)
-        fields = []
-        for field in dataclasses.fields(model):
-            if not field.init:
-                continue
-            if field.default is not dataclasses.MISSING:
-                default = field.default
-            elif field.default_factory is not dataclasses.MISSING:
-                default = field.default_factory()
-            else:
-                default = EMPTY
-            fields.append((field.name, hints.get(field.name, EMPTY), default, ""))
-        return fields
-
-    fields = []
-    for name, info in model.model_fields.items():
-        default = EMPTY if info.is_required() else info.get_default(call_default_factory=True)
-        # Pydantic moves Annotated metadata, such as a help string, out of the type into info.metadata.
-        help_text = info.description or " ".join(item for item in info.metadata if isinstance(item, str))
-        fields.append((name, info.annotation, default, help_text))
-    return fields
-
-
-def split_annotated(annotation: Any) -> tuple[Any, str]:
-    if typing.get_origin(annotation) is not typing.Annotated:
-        return annotation, ""
-    base, *metadata = typing.get_args(annotation)
-    help_text = " ".join(item for item in metadata if isinstance(item, str))
-    if help_text:
-        return base, help_text
-    # No plain string: take the text from objects that carry one, such as
-    # pydantic's Field(description=...) or typing_extensions.Doc(...), without importing them.
-    described = (getattr(item, "description", None) or getattr(item, "documentation", None) for item in metadata)
-    return base, " ".join(text for text in described if isinstance(text, str) and text)
-
-
-def split_optional(annotation: Any) -> tuple[Any, bool]:
-    if typing.get_origin(annotation) not in (typing.Union, types.UnionType):
-        return annotation, False
-    members = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
-    if len(members) != 1:
-        raise UnsupportedTypeError(f"Unions of several types are not supported yet: {annotation!r}")
-    return members[0], True
-
-
-def infer_type(default: Any) -> Any:
-    if default is EMPTY or default is None:
-        return str
-    return type(default)
-
-
-def classify(annotation: Any, name: str) -> tuple[str, Any, tuple[Any, ...], str | None]:
-    origin = typing.get_origin(annotation)
-
-    if origin is typing.Literal:
-        return "choice", annotation, typing.get_args(annotation), None
-
-    if inspect.isclass(annotation) and issubclass(annotation, enum.Enum):
-        return "choice", annotation, tuple(annotation), None
-
-    if (origin or annotation) is dict:
-        return classify_dict(annotation, name)
-
-    if container_of(annotation) is not None:
-        item_type = item_type_of(annotation, name)
-        if typing.get_origin(item_type) is typing.Literal:
-            return "list", item_type, typing.get_args(item_type), "choice"
-        if inspect.isclass(item_type) and issubclass(item_type, enum.Enum):
-            return "list", item_type, tuple(item_type), "choice"
-        item_kind = SIMPLE_KINDS.get(item_type)
-        if item_kind not in LIST_ITEM_KINDS:
-            raise UnsupportedTypeError(f"Parameter '{name}': lists of {item_type!r} are not supported yet.")
-        return "list", item_type, (), item_kind
-
-    if annotation in SIMPLE_KINDS:
-        return SIMPLE_KINDS[annotation], annotation, (), None
-
-    raise UnsupportedTypeError(
-        f"Parameter '{name}' has type {annotation!r}, which anyface can't turn into an input yet."
-    )
-
-
-def classify_dict(annotation: Any, name: str) -> tuple[str, Any, tuple[Any, ...], str | None]:
-    key_type, value_type = typing.get_args(annotation) or (str, str)
-    value_kind = SIMPLE_KINDS.get(value_type)
-    if key_type is not str or value_kind not in DICT_VALUE_KINDS:
-        raise UnsupportedTypeError(
-            f"Parameter '{name}': only dict[str, X] with X as str, int, float or bool is supported, not {annotation!r}."
-        )
-    return "dict", value_type, (), value_kind
-
-
-def container_of(annotation: Any) -> type | None:
-    container = typing.get_origin(annotation) or annotation
-    return container if container in CONTAINERS else None
-
-
-def item_type_of(annotation: Any, name: str) -> Any:
-    args = typing.get_args(annotation)
-    if typing.get_origin(annotation) is not tuple:
-        return args[0] if args else str
-    if not args:
-        return str
-    # Only tuple[X, ...] holds any number of items; tuple[int, int] has a fixed shape.
-    if len(args) != 2 or args[1] is not Ellipsis:
-        raise UnsupportedTypeError(
-            f"Parameter '{name}': fixed-length tuples are not supported yet. Use tuple[X, ...] for any number of items."
-        )
-    return args[0]
-
-
-def choice_label(choice: Any) -> str:
-    return choice.name if isinstance(choice, enum.Enum) else str(choice)
-
-
-def convert_value(value: Any, kind: str, name: str, choices: tuple[Any, ...] = ()) -> Any:
-    try:
-        if kind == "choice":
-            return pick_choice(value, choices)
-        if kind == "bool":
-            return to_bool(value)
-        if kind == "int":
-            return int(value)
-        if kind == "float":
-            return float(value)
-        if kind == "path":
-            return Path(value)
-        if kind == "datetime":
-            return to_datetime(value)
-        if kind == "date":
-            return to_date(value)
-        if kind == "decimal":
-            return to_decimal(value)
-        if kind == "uuid":
-            return to_uuid(value)
-        return str(value)
-    except (TypeError, ValueError) as error:
-        raise ConversionError(f"{name}: {error}") from None
-
-
-def to_datetime(value: Any) -> datetime:
-    if isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        raise TypeError(f"expected an ISO 8601 date and time, got {value!r}")
-    if DATE_THEN_OFFSET.match(value):
-        # Python reads "2026-12-08+05:30" as 05:30 with no timezone, so this is refused instead.
-        raise ValueError(f"a timezone needs a time before it, as in 2026-12-08T00:00+05:30, got {value!r}")
-    # Python 3.10 only accepts 3 or 6 fraction digits and no "Z", so both are normalized first.
-    value = DATETIME_FRACTION.sub(lambda match: f"{match[1]}.{match[2][:6].ljust(6, '0')}", value)
-    if value[-1:] in ("Z", "z"):
-        value = value[:-1] + "+00:00"
-    return datetime.fromisoformat(value)
-
-
-def to_date(value: Any) -> date:
-    if isinstance(value, date) and not isinstance(value, datetime):
-        return value
-    if not isinstance(value, str):
-        raise TypeError(f"expected an ISO 8601 date, got {value!r}")
-    return date.fromisoformat(value)
-
-
-def to_decimal(value: Any) -> Decimal:
-    if isinstance(value, Decimal):
-        number = value
-    elif isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        raise TypeError(f"expected a decimal number, got {value!r}")
-    else:
-        try:
-            number = Decimal(str(value))
-        except InvalidOperation:
-            raise ValueError(f"'{value}' is not a valid decimal number") from None
-    if not number.is_finite():
-        raise ValueError(f"'{value}' is not a finite decimal number")
-    return number
-
-
-def to_uuid(value: Any) -> UUID:
-    if isinstance(value, UUID):
-        return value
-    if not isinstance(value, str):
-        raise TypeError(f"expected a UUID string, got {value!r}")
-    return UUID(value)
-
-
-def pick_choice(value: Any, choices: tuple[Any, ...]) -> Any:
-    label = choice_label(value)
-    for choice in choices:
-        if choice_label(choice) == label:
-            return choice
-    options = ", ".join(choice_label(choice) for choice in choices)
-    raise ValueError(f"'{label}' is not one of: {options}")
-
-
-def to_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    word = str(value).strip().lower()
-    if word in TRUE_WORDS:
-        return True
-    if word in FALSE_WORDS:
-        return False
-    raise ValueError(f"'{value}' is not true or false")
-
-
-PARAM_SECTIONS = {"args", "arguments", "parameters", "params"}
-OTHER_SECTIONS = {"returns", "return", "yields", "raises", "examples", "example", "notes", "note", "see also"}
-ENTRY_PATTERN = re.compile(r"^\*{0,2}(?P<name>\w+)\s*(\([^)]*\))?\s*:\s*(?P<text>.*)$")
-
-
-def parse_docstring(doc: str | None) -> tuple[str, dict[str, str]]:
-    # Reads the intro text and per-parameter help from Google or NumPy style docstrings.
-    if not doc:
-        return "", {}
-
-    lines = inspect.cleandoc(doc).splitlines()
-    intro: list[str] = []
-    help_by_name: dict[str, str] = {}
-    section = None
-    numpy_style = False
-    entry_indent = None
-    current = None
-
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        header = stripped.rstrip(":").lower()
-        next_line = lines[index + 1].strip() if index + 1 < len(lines) else ""
-        underlined = bool(next_line) and set(next_line) == {"-"}
-
-        if header in PARAM_SECTIONS | OTHER_SECTIONS and (stripped.endswith(":") or underlined):
-            section, numpy_style, entry_indent, current = header, underlined, None, None
-            continue
-
-        if section is None:
-            intro.append(line)
-            continue
-
-        if section not in PARAM_SECTIONS or not stripped or set(stripped) == {"-"}:
-            continue
-
-        indent = len(line) - len(line.lstrip())
-        if entry_indent is None:
-            entry_indent = indent
-
-        match = ENTRY_PATTERN.match(stripped)
-        if indent == entry_indent and match:
-            current = match.group("name")
-            help_by_name[current] = "" if numpy_style else match.group("text").strip()
-        elif current:
-            help_by_name[current] = f"{help_by_name[current]} {stripped}".strip()
-
-    return "\n".join(intro).strip(), help_by_name

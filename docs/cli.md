@@ -7,14 +7,15 @@ python app.py photo.jpg --width 400 --grayscale
 python app.py --help
 ```
 
-- Required parameters are positional, and the rest are `--options`.
+- Required parameters are positional, and the rest are `--options`. Only one list can be positional, so a second required list becomes a required option: `pair alice bob --scores 1 2`.
 - Booleans become `--flag` and `--no-flag`.
 - A `Literal` or `Enum` parameter accepts one of its choices, and `--help` lists them.
 - Lists take several values: `--tags a b c`.
 - A `dict[str, X]` parameter takes `key=value` pairs: `--labels env=prod team=data`.
-- A dataclass or Pydantic model parameter gets one option per field, such as `--size-width 800`.
+- A dataclass or Pydantic model parameter gets one option per field, such as `--size-width 800`, or `--thumb-size-width 800` for a model inside a model.
+- `*args` takes the remaining words, a `bytes` parameter takes the path of a file to read, and nested lists and lists of models take JSON.
 
-The result is printed to stdout: text as it is, everything else as JSON. Returned `bytes` are written as they are when the output is redirected (`python app.py > out.png`). Progress updates and errors go to stderr, so stdout holds only the result.
+The result is printed to stdout: text as it is, everything else as JSON. Returned `bytes` are written as they are when the output is redirected (`python app.py > out.png`). Windows PowerShell changes binary output on its way to the file, so put `cmd /c --%` in front there: `cmd /c --% python app.py > out.png`. Progress updates and errors go to stderr, so stdout holds only the result.
 
 ## Several functions in one file
 
@@ -50,7 +51,7 @@ The script completes the program by its own name. Use it when you run the tool a
 
 ## Server options
 
-Every server flag (`--web`, `--api`, `--mcp`) takes these options:
+`--web` and `--api` take these options. `--timeout` and `--max-runs` also work with `--mcp`, and `--mcp --http` takes `--host`, `--port`, `--token-env`, `--allow-host` and `--allow-server-paths` too. `python app.py --web --help` lists them all.
 
 | Option | What it does |
 | --- | --- |
@@ -60,3 +61,9 @@ Every server flag (`--web`, `--api`, `--mcp`) takes these options:
 | `--reload` | Restart the server whenever the script, or a `.py` file next to it, is saved. |
 | `--cors-origin ORIGIN` | Let a browser app on `ORIGIN` call the REST API. Repeat it for several origins. |
 | `--root-path PREFIX` | Start every link with `PREFIX`, for a reverse proxy that serves anyface under a sub-path. |
+| `--http` | With `--mcp`, serve MCP over [Streamable HTTP](mcp.md#sharing-one-server-over-http) instead of stdio. |
+| `--timeout SECONDS` | Give up on a function after `SECONDS`. The default is no limit. |
+| `--max-runs N` | Refuse new runs while `N` are in progress. The default is 64. |
+| `--max-upload-mb MB` | Refuse requests larger than `MB` megabytes. The default is 200. |
+| `--allow-host NAME` | Only answer requests addressed to `NAME`. Repeat it for several names. |
+| `--allow-server-paths` | On a non-local `--host`, let callers name files on the server for `Path` parameters. |

@@ -1,70 +1,192 @@
+from __future__ import annotations
+
 import enum
-from typing import Annotated, Any, Literal
+from typing import Any
 
-from pydantic import BeforeValidator, Field, create_model
-
+from anyface.errors import ConversionError
 from anyface.output import to_jsonable
-from anyface.spec import FunctionSpec, Param, convert_value
+from anyface.params import Param
+from anyface.spec import FunctionSpec
 
-JSON_TYPES = {"str": str, "int": int, "float": float, "bool": bool, "path": str, "decimal": str, "uuid": str}
+SCALAR_SCHEMAS: dict[str, dict[str, Any]] = {
+    "str": {"type": "string"},
+    "int": {"type": "integer"},
+    "float": {"type": "number"},
+    "bool": {"type": "boolean"},
+    "path": {"type": "string"},
+    "datetime": {"type": "string", "format": "date-time"},
+    "date": {"type": "string", "format": "date"},
+    "time": {"type": "string", "format": "time"},
+    "timedelta": {"type": "string", "format": "duration"},
+    "decimal": {"type": "string"},
+    "uuid": {"type": "string", "format": "uuid"},
+    "bytes": {"type": "string", "contentEncoding": "base64"},
+    "none": {"type": "null"},
+    "any": {},
+}
+JSON_TYPES: dict[type, str] = {str: "string", bool: "boolean", int: "integer", float: "number"}
+PYTHON_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "null": (type(None),),
+    "array": (list,),
+    "object": (dict,),
+}
 
 
-def choice_type(param: Param) -> Any:
-    values = tuple(choice.name if isinstance(choice, enum.Enum) else choice for choice in param.choices)
-    return Literal[values]
+def json_schema(param: Param, output: bool = False) -> dict[str, Any]:
+    schema = type_schema(param, output)
+    nullable = param.optional or (output and param.kind == "float")
+    if nullable and schema:
+        options = schema["anyOf"] if set(schema) == {"anyOf"} else [schema]
+        return {"anyOf": [*options, {"type": "null"}]}
+    return schema
 
 
-def temporal_type(param: Param, kind: str) -> Any:
-    # The same converter as every other interface, so a date list rejects a datetime
-    # and a datetime list accepts the "Z" suffix that plain pydantic parsing would too,
-    # but with anyface's error message naming the parameter.
-    return Annotated[param.base_type, BeforeValidator(lambda value: convert_value(value, kind, param.name))]
+def type_schema(param: Param, output: bool) -> dict[str, Any]:
+    schema = precise_schema(param, output)
+    may_be_named = output and param.container is tuple and schema.get("type") == "array"
+    return {"anyOf": [schema, {"type": "object"}]} if may_be_named else schema
 
 
-def json_type(param: Param) -> Any:
+def precise_schema(param: Param, output: bool) -> dict[str, Any]:
+    if param.loose:
+        return {}
     if param.kind == "model":
-        # A nested JSON object with one property per field, checked like any other input.
-        fields = {field.name: (json_field(field), json_default(field)) for field in param.fields}
-        base = create_model(param.base_type.__name__, **fields)
-    elif param.kind == "choice":
-        base = choice_type(param)
-    elif param.kind == "list":
-        if param.item_kind == "choice":
-            base = list[choice_type(param)]
-        elif param.item_kind in ("date", "datetime"):
-            base = list[temporal_type(param, param.item_kind)]
-        else:
-            base = list[JSON_TYPES[param.item_kind]]
+        return {"title": param.base_type.__name__, **fields_schema(param.fields, output)}
+    if param.kind == "choice":
+        return choice_schema(param)
+    if param.kind == "union":
+        return {"anyOf": [json_schema(option, output) for option in param.options]}
+    if param.kind == "custom":
+        return dict(param.custom.schema) if param.custom else {}
+    if param.kind == "tuple":
+        items = [json_schema(field, output) for field in param.fields]
+        return {"type": "array", "prefixItems": items, "minItems": len(items), "maxItems": len(items)}
+
+    schema = dict(SCALAR_SCHEMAS.get(param.kind, {}))
+    if param.kind == "list":
+        schema = {"type": "array", "items": described(param.item, output)}
     elif param.kind == "dict":
-        base = dict[str, JSON_TYPES[param.item_kind]]
-    elif param.kind in ("date", "datetime"):
-        base = temporal_type(param, param.kind)
-    else:
-        base = JSON_TYPES[param.kind]
-    return base | None if param.optional else base
+        schema = {"type": "object", "additionalProperties": described(param.item, output)}
+        if param.key is not None and param.key.kind == "choice":
+            schema["propertyNames"] = {"enum": param.key.choice_labels}
+    if param.limits and "type" in schema and "format" not in schema and param.kind not in ("bytes", "path", "decimal"):
+        schema.update(param.limits.json_schema(schema["type"]))
+    return schema
 
 
-def json_default(param: Param) -> Any:
-    if param.required:
-        return ...
-    if param.kind in ("date", "datetime"):
-        return param.default
-    # Defaults go into the JSON schema as they are, so Path, Decimal, UUID and Enum values become plain strings.
-    return to_jsonable(param.default)
+def described(param: Param | None, output: bool) -> dict[str, Any]:
+    if param is None:
+        return {}
+    schema = json_schema(param, output)
+    return {**schema, "description": param.help} if param.help else schema
 
 
-def json_field(param: Param) -> Any:
-    # A model's default is stored as a plain dict; validating it turns it into the nested model,
-    # so it is serialized without warnings.
-    validate_default = param.kind == "model" and not param.required
-    return Annotated[json_type(param), Field(description=param.help or None, validate_default=validate_default)]
+def choice_schema(param: Param) -> dict[str, Any]:
+    values = [choice.name if isinstance(choice, enum.Enum) else choice for choice in param.choices]
+    kinds = {JSON_TYPES.get(type(value)) for value in values}
+    return {"enum": values, "type": kinds.pop()} if len(kinds) == 1 and None not in kinds else {"enum": values}
 
 
-def convert_arguments(spec: FunctionSpec, arguments: dict[str, Any]) -> dict[str, Any]:
+def fields_schema(params: tuple[Param, ...], output: bool = False) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {param.name: property_schema(param, output) for param in params},
+    }
+    required = [param.name for param in params if param.required]
+    if required:
+        schema["required"] = required
+    if not output:
+        schema["additionalProperties"] = False
+    return schema
+
+
+def property_schema(param: Param, output: bool = False) -> dict[str, Any]:
+    schema = {**json_schema(param, output), "title": param.input.label or param.name.replace("_", " ").title()}
+    if param.help:
+        schema["description"] = param.help
+    if param.is_secret:
+        return schema if output else {**schema, "writeOnly": True}
+    if not output and not param.required and (param.default is not None or param.optional):
+        schema["default"] = to_jsonable(param.default)
+    return schema
+
+
+def input_schema(spec: FunctionSpec) -> dict[str, Any]:
+    return {"title": f"{spec.name}_input", **fields_schema(spec.params)}
+
+
+def result_schema(spec: FunctionSpec) -> dict[str, Any] | None:
+    return described(spec.returns, output=True) if spec.returns is not None else None
+
+
+def read_arguments(spec: FunctionSpec, arguments: Any) -> tuple[dict[str, Any], list[ConversionError]]:
+    if not isinstance(arguments, dict):
+        return {}, [ConversionError("the body must be a JSON object with one field per parameter")]
+    names = {param.name for param in spec.params}
+    errors = [
+        ConversionError(f"{spec.name}() has no parameter with this name", (name,))
+        for name in arguments
+        if name not in names
+    ]
     values = {}
     for param in spec.params:
         if param.name not in arguments:
+            if param.required:
+                errors.append(ConversionError("this field is required", (param.name,)))
             continue
-        value = arguments[param.name]
-        values[param.name] = None if value is None else param.convert(value)
-    return values
+        try:
+            values[param.name] = param.read(arguments[param.name])
+        except ConversionError as error:
+            errors.append(error)
+    return values, errors
+
+
+def with_numbers(data: Any, schema: dict[str, Any]) -> Any:
+    if "anyOf" in schema:
+        if not fits(data, schema):
+            for option in schema["anyOf"]:
+                changed = with_numbers(data, option)
+                if fits(changed, option):
+                    return changed
+        return data
+    kind = schema.get("type")
+    if isinstance(data, bool):
+        return int(data) if kind in ("integer", "number") and "enum" not in schema else data
+    if isinstance(data, list) and kind == "array":
+        if "prefixItems" in schema:
+            items = schema["prefixItems"]
+            return list(map(with_numbers, data, items)) if len(items) == len(data) else data
+        return [with_numbers(item, schema.get("items", {})) for item in data]
+    if isinstance(data, dict) and kind == "object":
+        properties = schema.get("properties", {})
+        extra = schema.get("additionalProperties", {})
+        other = extra if isinstance(extra, dict) else {}
+        return {name: with_numbers(item, properties.get(name, other)) for name, item in data.items()}
+    return data
+
+
+def fits(data: Any, schema: dict[str, Any]) -> bool:
+    if "anyOf" in schema:
+        return any(fits(data, option) for option in schema["anyOf"])
+    if "enum" in schema:
+        return data in schema["enum"]
+    kind = schema.get("type")
+    if not isinstance(kind, str):
+        return True
+    if isinstance(data, list) and kind == "array":
+        if "prefixItems" in schema:
+            items = schema["prefixItems"]
+            return len(items) == len(data) and all(map(fits, data, items))
+        return all(fits(item, schema.get("items", {})) for item in data)
+    if isinstance(data, dict) and kind == "object":
+        properties = schema.get("properties", {})
+        extra = schema.get("additionalProperties", {})
+        other = extra if isinstance(extra, dict) else {}
+        if any(name not in data for name in schema.get("required", ())):
+            return False
+        return all(fits(item, properties.get(name, other)) for name, item in data.items())
+    return isinstance(data, PYTHON_TYPES[kind]) and (kind == "boolean" or not isinstance(data, bool))

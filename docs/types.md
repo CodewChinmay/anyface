@@ -1,40 +1,67 @@
 # Supported types
 
-| Type hint | CLI | Web form | REST API and MCP |
+One parameter tree is built from each function's type hints. It reads text, checks JSON and writes the JSON Schema for every interface, so a value that one interface accepts means the same thing in the others.
+
+## Single values
+
+| Type hint | Command line and text | Web form | REST API and MCP |
 | --- | --- | --- | --- |
 | `str`, `int`, `float` | value | text or number box | string, integer, number |
 | `bool` | `--flag` / `--no-flag` | checkbox | boolean |
-| `Path` | file path | file upload | string path |
-| `datetime.date` | `2026-12-08` | date picker | string (`date`) |
-| `datetime.datetime` | `2026-12-08T14:30:00Z` | local date and time picker | string (`date-time`) |
+| `bool \| None` | `--flag` / `--no-flag` | dropdown with an empty choice | boolean or null |
+| `Path` | file path | file upload | string path, or an upload in the REST API |
+| `bytes` | path of a file to read | file upload | base64 text, or an upload in the REST API |
+| `date`, `time`, `datetime` | ISO 8601, such as `2026-12-08T14:30:00Z` | date and time pickers | string |
+| `timedelta` | `PT1H30M`, `1:30:00` or seconds | text box | string (`duration`) or seconds |
 | `Decimal`, `UUID` | value | text box | string |
-| `Literal["a", "b"]` or an `Enum` | one of the choices | dropdown | enum |
-| `list[str]`, `list[int]`, `list[float]` | several values | one item per line | array |
+| `Literal[...]` or an `Enum` | one of the choices | dropdown | enum |
+| `X \| None` or `Optional[X]` | optional | optional | nullable |
+| `X \| Y` | the first type that fits the text | text box | any of the types |
+| `Any` | JSON, or plain text | JSON box | anything |
+
+## Groups of values
+
+| Type hint | Command line | Web form | REST API and MCP |
+| --- | --- | --- | --- |
+| `list[X]`, `set[X]`, `frozenset[X]`, `tuple[X, ...]`, `Sequence[X]`, `Iterable[X]` | several values | one item per line | array |
 | `list[Literal[...]]`, `list[Enum]` | several choices | one checkbox per choice | array of enum |
-| `list[date]`, `list[datetime]` | several values | one item per line | array of string (`date` / `date-time`) |
-| `list[Path]` | several paths | multi-file upload | array of paths |
-| `tuple[X, ...]`, `set[X]`, `frozenset[X]` | like a list | like a list | array |
-| `dict[str, X]` with `X` as `str`, `int`, `float` or `bool` | `--labels key=value`, repeated | one `key=value` per line | object |
-| a dataclass or Pydantic model | `--size-width` per field | grouped fields | object |
-| `X | None` or `Optional[X]` | optional | optional | nullable |
+| `list[Path]` | several paths | multi-file upload | array of paths, or uploads in the REST API |
+| `tuple[int, str]` | one value per position | one input per position | array of fixed length |
+| `dict[str, X]`, `Mapping[str, X]` | `--labels key=value`, repeated | one `key=value` per line | object |
+| a dataclass, Pydantic model, `TypedDict` or `NamedTuple` | one option per field, `--size-width` | grouped fields | object |
+| `list[Model]`, `list[list[int]]`, `dict[str, list[int]]` | JSON | JSON box | array or object |
 
-Parameters without a type hint are treated as `str`, or take the type of their default value. `async def` functions work in every interface. An unsupported type gives a clear error when the function is registered, naming the parameter and its type.
+Parameters without a type hint take the type of their default value. Without a default either, text from the command line and the web form stays text, and the REST API and MCP pass any JSON value on as it is. The same goes for the items of a plain `list` or `dict`. Add a hint such as `float` or `list[float]` when a function needs numbers. `NewType`, type aliases and `Annotated` are looked through. An unsupported type gives a clear error when the function is registered, naming the parameter and its type.
 
-## Lists, tuples and sets
+A whole number must be whole: `1.5` is refused for an `int` instead of being cut to `1`, and `true` is refused for a number.
 
-Tuples and sets take the same values as a list, and the function gets back the type it asked for, so a `set[str]` drops repeated items. Fixed-length tuples such as `tuple[int, int]` are not supported yet.
+## Function signatures
 
-## Mappings
+- Required parameters, defaults, positional-only parameters and `*args` all work. `*args` takes the remaining words on the command line and an array elsewhere.
+- `async def` functions, generators and async generators work in every interface, also when the caller already runs an event loop.
+- Methods, `functools.partial` objects and instances with `__call__` can be registered too.
+- `**kwargs` is refused, because there would be no names to show. Use a `dict` parameter for free-form keys.
 
-A `dict[str, X]` parameter takes `key=value` pairs on the command line (`--labels env=prod team=data`, or `--labels env=prod --labels team=data`) and one pair per line in the web form. The REST API and MCP take a JSON object. Each value is converted to `X`, and only the first `=` splits a pair, so a value may contain `=`. A plain `dict` means `dict[str, str]`.
+## Limits
 
-## Dates and times
+Put limits in `Annotated`. They are checked in every interface, shown in the help text, set on the web form's inputs and written into the JSON Schema:
 
-Datetimes are passed on with or without a timezone, as given. The web picker has no timezone, so it starts blank for a timezone-aware default, and a blank field uses that default.
+```python
+from typing import Annotated
+from anyface import Limits, anyface
 
-## Dataclasses and Pydantic models
+@anyface
+def resize(
+    width: Annotated[int, "New width.", Limits(ge=1, le=10_000)],
+    name: Annotated[str, Limits(max_length=80, pattern=r"^\w+$")] = "out",
+): ...
+```
 
-A dataclass or Pydantic model parameter gets one input per field, and the function receives an instance of it:
+`Limits` takes `ge`, `gt`, `le`, `lt`, `multiple_of`, `min_length`, `max_length` and `pattern`, and needs no extra package. Metadata from [annotated-types](https://github.com/annotated-types/annotated-types) (`Ge(1)`, `MaxLen(80)`, `Predicate(...)`) and Pydantic's `Field(ge=1)` works the same way, and so do Pydantic validators such as `AfterValidator`.
+
+## Models
+
+A model parameter gets one input per field, and the function receives an instance of it. Models can hold other models:
 
 ```python
 @dataclass
@@ -42,15 +69,71 @@ class Size:
     width: Annotated[int, "Width in pixels."]
     height: int = 600
 
+@dataclass
+class Thumbnail:
+    size: Size
+    quality: int = 85
+
 @anyface
-def resize(image: Path, size: Size) -> Path: ...
+def render(image: Path, thumb: Thumbnail) -> Path: ...
 ```
 
-On the command line each field is an option named after the parameter (`--size-width 800 --size-height 400`), the web form groups the fields under the parameter's name, and the REST API and MCP take a nested object (`{"size": {"width": 800}}`). Defaults come from the class, or from a default instance such as `size: Size = Size(800, 600)`. Pydantic validators and `__post_init__` checks run as usual, and their errors are shown like any other input error. Fields can use every type in the table except another model.
+- The command line joins the names: `--thumb-size-width 200 --thumb-quality 90`.
+- The web form puts a fieldset inside a fieldset.
+- The REST API and MCP take `{"thumb": {"size": {"width": 200}}}`.
+
+Defaults come from the class, or from a default instance such as `thumb: Thumbnail = Thumbnail(Size(200))`. Pydantic validators and `__post_init__` checks run as usual, and their errors are shown like any other input error. Unknown fields are refused, unless a Pydantic model sets `extra="allow"`. A model that contains itself is refused.
+
+## Your own types
+
+`register_type()` teaches anyface a type it doesn't know:
+
+```python
+from ipaddress import IPv4Address
+from anyface import register_type
+
+register_type(
+    IPv4Address,
+    parse=IPv4Address,
+    format=str,
+    schema={"type": "string", "format": "ipv4"},
+)
+```
+
+- `parse` turns text into the type, and raises `ValueError` or `TypeError` with a message for the user. A failed `assert`, an `ArithmeticError` such as a division by zero, and a `LookupError` such as a missing key are reported as input errors too.
+- `format` turns a value back into text, for defaults and results.
+- `schema` is the JSON Schema shown in the REST API and MCP. The default is a string.
+- `html_input` picks the web form's control: `text`, `email`, `url`, `tel`, `color`, `password`, `search` or `textarea`.
+
+Register a type before the functions that use it. Pydantic's own types, such as `HttpUrl`, `EmailStr` and `SecretStr`, work without registering when Pydantic is installed.
+
+## How an input looks
+
+`Input` changes how a parameter is shown without changing its value:
+
+```python
+from anyface import Input
+
+@anyface
+def publish(
+    notes: Annotated[str, Input(label="Release notes", placeholder="What changed?", multiline=True)],
+    api_key: Annotated[str, Input(secret=True)],
+): ...
+```
+
+A secret is typed into a password box and marked `writeOnly` in the JSON Schema. It is never written back into the page, its default is left out of the help text, and the web form doesn't suggest a command line that would contain it. On the command line it is an ordinary argument, so it can end up in your shell history.
+
+## Dates and times
+
+Datetimes are passed on with or without a timezone, as given. The web picker has no timezone, so it starts blank for a timezone-aware default, and a blank field uses that default.
 
 ## Return values
 
-Anything JSON can hold is returned as it is: text, numbers, lists and dicts. Dataclasses, Pydantic models, `Path`, `date`, `Decimal`, `UUID` and `Enum` values are turned into their JSON form. A function can return `bytes`, for an image or a PDF made in memory. The CLI writes them as they are when the output is redirected, the web form offers them as a download, and the REST API and MCP send them as base64.
+Results become plain JSON: text, numbers, lists and dicts as they are, and dataclasses, models, `Path`, dates, durations, `Decimal`, `UUID`, `Enum`, NumPy arrays and pandas or Polars data frames in their JSON form. `NaN` and infinity become `null`, because JSON has no word for them. A result that contains itself is a clear error.
+
+A returned `bytes` value is written as it is by the command line, offered as a download by the web form, and sent as base64 by the REST API. MCP sends images as images.
+
+A return type hint also describes the result: it becomes the response schema in the OpenAPI document and the output schema of the MCP tool.
 
 ## Help text
 
@@ -60,6 +143,6 @@ Write help text with `Annotated`:
 def resize(width: Annotated[int, "New width in pixels."] = 800): ...
 ```
 
-`Annotated[int, Field(description="...")]` from pydantic and `Annotated[int, Doc("...")]` from `typing_extensions` work too, and a plain string wins if a parameter has both.
+`Annotated[int, Field(description="...")]` from Pydantic and `Annotated[int, Doc("...")]` from `typing_extensions` work too, and a plain string wins if a parameter has both.
 
-Or keep the docstrings you already have. Google and NumPy styles both work. The first paragraph becomes the function's description, and the `Args:` or `Parameters` section gives each parameter its help text.
+Or keep the docstrings you already have. Google, NumPy and Sphinx (`:param width:`) styles all work. The first paragraph becomes the function's description.

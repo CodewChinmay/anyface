@@ -2,19 +2,21 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, overload
 
-from anyface.reload import child_arguments, is_reload_child, run_reloader
-from anyface.security import DEFAULT_TOKEN_ENV, read_token
-from anyface.server import RunningServer
-from anyface.spec import FunctionSpec, build_spec
+from anyface.spec import INTERFACES, FunctionSpec, build_spec
+
+if TYPE_CHECKING:
+    from anyface.options import ServerOptions
+    from anyface.server import RunningServer
 
 F = TypeVar("F", bound=Callable[..., Any])
 
 SERVER_FLAGS = ("--web", "--api", "--mcp")
 RESERVED_NAMES = {"web", "api", "mcp", "help", "completion"}
+NOTHING_REGISTERED = "No functions registered. Decorate at least one function with @anyface."
 
 
 class App:
@@ -22,8 +24,31 @@ class App:
         self.title = title
         self.specs: dict[str, FunctionSpec] = {}
 
-    def __call__(self, func: F) -> F:
-        spec = build_spec(func)
+    @overload
+    def __call__(self, func: F, /) -> F: ...
+
+    @overload
+    def __call__(
+        self,
+        func: None = None,
+        /,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        timeout: float | None = None,
+        interfaces: Iterable[str] = INTERFACES,
+        read_only: bool | None = None,
+        destructive: bool | None = None,
+        idempotent: bool | None = None,
+    ) -> Callable[[F], F]: ...
+
+    def __call__(self, func: Callable[..., Any] | None = None, /, **options: Any) -> Any:
+        if func is not None:
+            return self.add(func, **options)
+        return lambda decorated: self.add(decorated, **options)
+
+    def add(self, func: F, **options: Any) -> F:
+        spec = build_spec(func, **options)
         if spec.name in self.specs:
             raise ValueError(f"A function named '{spec.name}' is already registered.")
         clashing = RESERVED_NAMES & {param.name for param in spec.params}
@@ -31,6 +56,14 @@ class App:
             raise ValueError(f"{spec.name}(): parameter names {sorted(clashing)} are reserved by anyface.")
         self.specs[spec.name] = spec
         return func
+
+    def specs_for(self, interface: str) -> list[FunctionSpec]:
+        if not self.specs:
+            raise RuntimeError(NOTHING_REGISTERED)
+        specs = [spec for spec in self.specs.values() if interface in spec.interfaces]
+        if not specs:
+            raise SystemExit(f"anyface: no registered function allows the '{interface}' interface.")
+        return specs
 
     def run(
         self,
@@ -41,73 +74,50 @@ class App:
         script: Path | None = None,
     ) -> Any:
         argv = list(sys.argv[1:] if argv is None else argv)
-        specs = list(self.specs.values())
-        if not specs:
-            raise RuntimeError("No functions registered. Decorate at least one function with @anyface.")
-
-        prog = prog or Path(sys.argv[0]).name or "app"
-        title = self.title or Path(sys.argv[0]).stem or "anyface"
+        if not self.specs:
+            raise RuntimeError(NOTHING_REGISTERED)
+        prog = prog or program_name() or "app"
+        title = self.title or Path(program_name()).stem or "anyface"
 
         if argv[:1] == ["--completion"]:
-            print(completion(specs, argv[1:], prog), end="")
+            print(completion(self.specs_for("cli"), argv[1:], prog), end="")
             return None
-        if not any(flag in argv for flag in SERVER_FLAGS):
+        words = argv[: argv.index("--")] if "--" in argv else argv
+        if not any(flag in words for flag in SERVER_FLAGS):
             from anyface.cli import run_cli
 
-            return run_cli(specs, argv, prog=prog)
+            return run_cli(self.specs_for("cli"), argv, prog=prog)
 
-        options = parse_server_options(argv, prog)
-        if options.reload and not is_reload_child():
-            script = script or (Path(sys.argv[0]) if sys.argv[0] else None)
-            if script is None or not script.is_file():
-                raise SystemExit("anyface: --reload needs a script file to watch.")
-            restart = list(restart) if restart else [sys.executable, str(script)]
-            if options.open:
-                # Opened here, once, instead of by every restarted server.
-                from anyface.browser import open_when_listening
-                from anyface.web import dial_host
+        from anyface.options import parse_server_options
 
-                open_when_listening(dial_host(options.host), options.port, page_url(options))
-            run_reloader([*restart, *child_arguments(argv)], script)
+        parsed = parse_server_options(argv, prog)
+        if parsed.reload and reload_in_child(parsed, argv, restart, script):
             return None
+        command = list(command) if command else (["python", sys.argv[0]] if sys.argv[0] else [])
+        self.serve_until_stopped(parsed, title, server_options(parsed, command))
+        return None
 
-        token = read_token(options.token_env) if options.token_env else None
-        # The words that start this program again, for the commands shown under web form results.
-        command = list(command) if command else (["python", sys.argv[0]] if sys.argv[0] else None)
-        if options.web and options.api:
+    def serve_until_stopped(self, parsed: argparse.Namespace, title: str, options: ServerOptions) -> None:
+        if parsed.web and parsed.api:
             from anyface.combined import serve_web_and_api
 
-            serve_web_and_api(
-                specs,
-                title,
-                options.host,
-                options.port,
-                token,
-                command,
-                options.token_env,
-                options.open,
-                options.cors_origin,
-                options.root_path,
-            )
-        elif options.web:
+            serve_web_and_api(self.specs_for("web"), self.specs_for("api"), title, options)
+        elif parsed.web:
             from anyface.web import serve_web
 
-            serve_web(specs, title, options.host, options.port, token, command, options.open, options.root_path)
-        elif options.api:
+            serve_web(self.specs_for("web"), title, options)
+        elif parsed.api:
             from anyface.rest import serve_api
 
-            serve_api(
-                specs, title, options.host, options.port, token, options.open, options.cors_origin, options.root_path
-            )
-        elif options.http:
+            serve_api(self.specs_for("api"), title, options)
+        elif parsed.http:
             from anyface.mcp_server import serve_mcp_http
 
-            serve_mcp_http(specs, title, options.host, options.port, token)
+            serve_mcp_http(self.specs_for("mcp"), title, options)
         else:
             from anyface.mcp_server import serve_mcp
 
-            serve_mcp(specs, title)
-        return None
+            serve_mcp(self.specs_for("mcp"), title, timeout=options.timeout, max_runs=options.max_runs)
 
     def serve(
         self,
@@ -117,104 +127,111 @@ class App:
         host: str = "127.0.0.1",
         port: int = 8000,
         token_env: str | bool | None = None,
+        timeout: float | None = None,
+        max_runs: int | None = None,
+        max_upload_mb: float | None = None,
+        allowed_hosts: Iterable[str] = (),
+        allow_server_paths: bool = False,
     ) -> RunningServer:
-        # The notebook form of run(["--web"]): returns at once instead of blocking the cell.
-        specs = list(self.specs.values())
-        if not specs:
-            raise RuntimeError("No functions registered. Decorate at least one function with @anyface.")
+        from anyface.options import DEFAULT_MAX_RUNS, DEFAULT_MAX_UPLOAD_MB, MEGABYTE, ServerOptions
+        from anyface.security import DEFAULT_TOKEN_ENV, read_token
+
+        if not self.specs:
+            raise RuntimeError(NOTHING_REGISTERED)
         if not web and not api:
             raise ValueError("serve() needs web=True, api=True, or both.")
         if not 0 <= port <= 65535:
             raise ValueError(f"port must be between 0 and 65535, not {port}.")
+        for name, value in (("timeout", timeout), ("max_runs", max_runs), ("max_upload_mb", max_upload_mb)):
+            if value is not None and not value > 0:
+                raise ValueError(f"{name} must be above 0, not {value!r}.")
         token_name = DEFAULT_TOKEN_ENV if token_env is True else token_env or None
-        token = read_token(token_name) if token_name else None
+        options = ServerOptions(
+            host=host,
+            port=port,
+            token=read_token(token_name) if token_name else None,
+            token_env=token_name,
+            timeout=timeout,
+            max_runs=max_runs or DEFAULT_MAX_RUNS,
+            max_body=int((max_upload_mb or DEFAULT_MAX_UPLOAD_MB) * MEGABYTE),
+            allowed_hosts=(allowed_hosts,) if isinstance(allowed_hosts, str) else tuple(allowed_hosts),
+            allow_server_paths=allow_server_paths,
+        )
         title = self.title or "anyface"
         if web and api:
             from anyface.combined import start_web_and_api
 
-            return start_web_and_api(specs, title, host, port, token, token_env=token_name)
+            return start_web_and_api(self.specs_for("web"), self.specs_for("api"), title, options)
         if web:
             from anyface.web import start_web
 
-            return start_web(specs, title, host, port, token)
+            return start_web(self.specs_for("web"), title, options)
         from anyface.rest import start_api
 
-        return start_api(specs, title, host, port, token)
+        return start_api(self.specs_for("api"), title, options)
 
 
-def page_url(options: argparse.Namespace) -> str:
-    from anyface.web import local_url
+def program_name() -> str:
+    path = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+    if path is None:
+        return ""
+    return path.parent.name if path.name == "__main__.py" else path.name
 
-    url = local_url(options.host, options.port)
-    return url if options.web else url + "/docs"
+
+def server_options(parsed: argparse.Namespace, command: Sequence[str]) -> ServerOptions:
+    from anyface.options import MEGABYTE, ServerOptions
+    from anyface.security import read_token
+
+    return ServerOptions(
+        host=parsed.host,
+        port=parsed.port,
+        token=read_token(parsed.token_env) if parsed.token_env else None,
+        token_env=parsed.token_env,
+        command=tuple(command),
+        open=parsed.open,
+        cors_origins=tuple(parsed.cors_origin),
+        root_path=parsed.root_path,
+        timeout=parsed.timeout,
+        max_runs=parsed.max_runs,
+        max_body=int(parsed.max_upload_mb * MEGABYTE),
+        allowed_hosts=tuple(parsed.allow_host),
+        allow_server_paths=parsed.allow_server_paths,
+    )
+
+
+def reload_in_child(
+    parsed: argparse.Namespace, argv: Sequence[str], restart: Sequence[str] | None, script: Path | None
+) -> bool:
+    from anyface.reload import child_arguments, is_reload_child, run_reloader
+
+    if is_reload_child():
+        return False
+    script = script or (Path(sys.argv[0]) if sys.argv[0] else None)
+    if script is None or not script.is_file():
+        raise SystemExit("anyface: --reload needs a script file to watch.")
+    if parsed.open:
+        from anyface.browser import open_when_listening
+        from anyface.network import dial_host, local_url
+
+        url = local_url(parsed.host, parsed.port)
+        open_when_listening(dial_host(parsed.host), parsed.port, url if parsed.web else url + "/docs")
+    run_reloader([*(restart or [sys.executable, str(script)]), *child_arguments(argv)], script)
+    return True
 
 
 def completion(specs: list[FunctionSpec], args: list[str], prog: str) -> str:
     from anyface.completion import SHELLS, completion_script
+    from anyface.options import server_parser
 
     if len(args) != 1 or args[0] not in SHELLS:
         raise SystemExit(f"usage: {prog} --completion {{{','.join(SHELLS)}}}")
-    # The server's own options, read from its parser so the script never falls behind it.
-    server_options = [flag for action in server_parser(prog)._actions for flag in action.option_strings if flag != "-h"]
-    return completion_script(specs, prog, args[0], server_options)
+    flags = [flag for action in server_parser(prog)._actions for flag in action.option_strings if flag != "-h"]
+    return completion_script(specs, prog, args[0], flags)
 
 
-def server_parser(prog: str) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description="Serve the registered functions.")
-    parser.add_argument("--web", action="store_true", help="open a web form in the browser")
-    parser.add_argument("--api", action="store_true", help="serve a REST API with OpenAPI docs (under /api with --web)")
-    parser.add_argument("--mcp", action="store_true", help="serve an MCP server over stdio")
-    parser.add_argument("--http", action="store_true", help="serve MCP over Streamable HTTP")
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument(
-        "--cors-origin",
-        action="append",
-        default=[],
-        metavar="ORIGIN",
-        help="allow browser apps on ORIGIN to call the REST API; repeat for several origins",
-    )
-    parser.add_argument(
-        "--token-env",
-        nargs="?",
-        const=DEFAULT_TOKEN_ENV,
-        metavar="NAME",
-        help=f"require the token stored in environment variable NAME (default {DEFAULT_TOKEN_ENV})",
-    )
-    parser.add_argument(
-        "--root-path",
-        default="",
-        metavar="PREFIX",
-        help="start every link with PREFIX, for a reverse proxy that serves this under a sub-path such as /tools",
-    )
-    parser.add_argument("--reload", action="store_true", help="restart the server when the script changes")
-    parser.add_argument("--open", action="store_true", help="open the web form, or the API docs, in your browser")
-    return parser
+def __getattr__(name: str) -> Any:
+    if name == "parse_server_options":
+        from anyface.options import parse_server_options
 
-
-def parse_server_options(argv: list[str], prog: str) -> argparse.Namespace:
-    parser = server_parser(prog)
-    options = parser.parse_args(argv)
-    if options.http and not options.mcp:
-        parser.error("--http requires --mcp.")
-    if options.open and options.mcp:
-        parser.error("--open works with --web and --api; an MCP server has no page to open.")
-    if options.reload and options.mcp:
-        parser.error("--reload works with --web and --api; MCP clients restart a stdio server themselves.")
-    if options.mcp and (options.web or options.api):
-        parser.error("--mcp runs on its own; --web and --api can be combined.")
-    if options.mcp and not options.http and options.token_env:
-        parser.error("--token-env protects --web and --api; an MCP server over stdio is already private.")
-    if options.cors_origin and not options.api:
-        parser.error("--cors-origin works with --api; the web form and MCP have no cross-origin callers.")
-    if "*" in options.cors_origin and options.token_env:
-        parser.error("--cors-origin '*' cannot be combined with --token-env; name each origin instead.")
-    if options.root_path and options.mcp:
-        parser.error("--root-path works with --web and --api; an MCP server over stdio has no links.")
-    from anyface.web import clean_root_path
-
-    try:
-        options.root_path = clean_root_path(options.root_path)
-    except ValueError as error:
-        parser.error(str(error))
-    return options
+        return parse_server_options
+    raise AttributeError(f"module 'anyface.app' has no attribute {name!r}")

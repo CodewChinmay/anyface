@@ -56,4 +56,7 @@ nav:
   - Deployment:
       - Docker and Caddy: deploy.md
       - Hugging Face Spaces: huggingface-spaces.md
+  - Troubleshooting: troubleshooting.md
+  - How it works: architecture.md
+  - Upgrading to 1.0: migration.md
   - Changelog: changelog.md

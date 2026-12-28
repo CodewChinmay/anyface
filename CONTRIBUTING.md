@@ -36,10 +36,15 @@ Split the work into small commits that each make sense on their own, and write s
 ## Before you open a pull request
 
 ```text
-pytest -q
+pytest -q -n auto
 ruff check .
 ruff format .
+mypy
 ```
+
+`mypy` checks `src/` in strict mode, with its settings in `pyproject.toml`. Fix the code rather than adding a `# type: ignore`.
+
+A change that affects how a value is read or returned belongs in `tests/test_conformance.py`, which sends the same input through all four interfaces and expects the same outcome. If you change something that users wait for, run [`benchmarks/run.py`](benchmarks/README.md) before and after.
 
 To run the tests with coverage and see which lines are missing, run:
 
@@ -47,12 +52,12 @@ To run the tests with coverage and see which lines are missing, run:
 pytest -q --cov=anyface --cov-report=term-missing
 ```
 
-CI runs the same checks on Python 3.10 to 3.14 on Linux, and on Windows and macOS.
+CI runs the same checks on Python 3.10 to 3.14 on Linux, and on Windows and macOS. It also tests the oldest supported versions of the dependencies, MCP SDK 1.x, the core without any extras, and a clean install of the built package.
 
 ## Code style
 
 - Use plain, readable names. A good name beats a comment.
-- No docstrings in the library code. Add a short `#` comment only when the *why* isn't obvious.
+- No docstrings or comments in the library code. If something needs explaining, rename it, or write it down in `docs/architecture.md`.
 - Keep the core dependency-free. FastAPI and the MCP SDK are optional extras, imported only inside the adapters that need them.
 - Add a test only when it protects real behavior. No tests that just repeat the code.
 
@@ -62,24 +67,11 @@ Built a tool with anyface? Add it to the "Built with anyface" list in the README
 
 ## How the code is organized
 
-| File | Job |
-|---|---|
-| `spec.py` | Reads a function's signature, type hints and help text into a `FunctionSpec` |
-| `cli.py` | Builds the command line with `argparse` |
-| `web.py` | The web form, using only the standard library |
-| `rest.py` | The REST API, built on FastAPI |
-| `mcp_server.py` | The MCP server, supporting MCP SDK 1.x and 2.x |
-| `schema.py` | JSON types shared by the REST and MCP adapters |
-| `security.py` | Host and origin checks, and the public-bind warning |
-| `launcher.py` | The `anyface script.py:func` command |
-| `app.py` | The `@anyface` decorator, `run()` and `serve()` |
-| `server.py` | The background server handle `serve()` returns |
-
-A new interface is one new adapter that reads `FunctionSpec`. Nothing else has to change.
+[How it works](docs/architecture.md) lists every file and the rules the design keeps. In short: `spec.py` and `params.py` read a function into a `FunctionSpec`, `execution.py` runs it, and `cli.py`, `web.py`, `rest.py` and `mcp_server.py` are adapters around those two. A new interface is one new adapter. Nothing else has to change.
 
 ## Releasing (maintainers)
 
-anyface follows [Semantic Versioning](https://semver.org/). While it's below 1.0, a minor bump (0.1 to 0.2) may change behavior, and a patch bump (0.1.0 to 0.1.1) only fixes bugs.
+anyface follows [Semantic Versioning](https://semver.org/). From 1.0 on, a patch release only fixes bugs, a minor release adds features, and only a major release may break the documented behavior. The public API is what `anyface.__all__` exports, the command-line flags, and the shape of REST and MCP answers. Everything else is internal.
 
 1. On a `chore/release-X.Y.Z` branch, set `__version__` in `src/anyface/__init__.py`. That's the only place the version lives.
 2. In `CHANGELOG.md`, move the `Unreleased` notes under a new `## [X.Y.Z] - YYYY-MM-DD` heading, and update the links at the bottom.
