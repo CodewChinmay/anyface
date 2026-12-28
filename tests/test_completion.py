@@ -83,8 +83,20 @@ def test_zsh_completion_offers_commands_options_and_choices(tmp_path, capsys, ty
     assert run.stdout.split() == offered.split(), run.stderr
 
 
+@pytest.mark.skipif(not shutil.which("fish"), reason="needs fish")
+@pytest.mark.parametrize(("typed", "offered"), CASES)
+def test_fish_completion_offers_commands_options_and_choices(tmp_path, capsys, typed, offered):
+    path = script(tmp_path, capsys, "fish")
+    run = subprocess.run(
+        ["fish", "-c", 'source $argv[1]; complete -C $argv[2]', "fish", path, " ".join(typed)],
+        capture_output=True,
+        text=True,
+    )
+    assert [line.split("\t")[0] for line in run.stdout.splitlines()] == offered.split(), run.stderr
+
+
 def test_completion_scripts_leave_out_unsafe_choices_and_name_the_program(tmp_path, capsys):
-    for shell in ("bash", "zsh", "powershell"):
+    for shell in ("bash", "zsh", "fish", "powershell"):
         text = script(tmp_path, capsys, shell).read_text(encoding="utf-8")
         assert "has space" not in text and "gray" in text and "tool.py" in text
     assert "Register-ArgumentCompleter -Native -CommandName 'tool', 'tool.py'" in (
@@ -92,6 +104,6 @@ def test_completion_scripts_leave_out_unsafe_choices_and_name_the_program(tmp_pa
     ).read_text(encoding="utf-8")
 
     with pytest.raises(SystemExit, match="usage: tool.py --completion"):
-        tool().run(["--completion", "fish"], prog="tool.py")
+        tool().run(["--completion", "tcsh"], prog="tool.py")
     with pytest.raises(ValueError, match="reserved"):
         App()(lambda completion: None)

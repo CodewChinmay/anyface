@@ -36,7 +36,8 @@ anyface is a **small Python framework that turns a plain, type-hinted function i
 - **One decorator, four interfaces.** `@anyface` plus `anyface.run()` gives a CLI, `--web`, `--api` and `--mcp`.
 - **No-code mode.** `anyface tools.py --web` serves functions from an existing script without editing it.
 - **Built for people who don't code.** The web form has file uploads, dropdowns, inline image previews and downloads, in light and dark themes.
-- **Ready for AI assistants.** The MCP server publishes a proper JSON schema built from your type hints and help text. It works with MCP SDK 1.x and 2.x.
+- **Ready for AI assistants.** The MCP server publishes JSON schemas for inputs and results, built from your type hints and help text. It works with MCP SDK 1.x and 2.x.
+- **The same rules everywhere.** Limits, nested models, unions and your own types are checked by one engine, and the tests send the same input through all four interfaces to prove it.
 - **Zero dependencies at the core.** The CLI and the web form use only the standard library. FastAPI and the MCP SDK are optional extras.
 - **Secure by default.** Servers listen on localhost only and are protected against DNS rebinding and cross-site requests.
 - **No lock-in.** The decorator returns your function unchanged, so it stays an ordinary function you can import, test and call.
@@ -130,17 +131,12 @@ ruff check .
 
 | Path | What |
 | --- | --- |
-| `src/anyface/spec.py` | Reads a function's signature, type hints and help text into a `FunctionSpec`, which every interface uses. |
-| `src/anyface/cli.py` | The command line, built on `argparse`. |
-| `src/anyface/web.py` | The web form, using only the standard library. The page template lives in `templates/`. |
-| `src/anyface/rest.py` | The REST API, built on FastAPI. |
-| `src/anyface/mcp_server.py` | The MCP server. |
-| `src/anyface/security.py` | Host and origin checks, and the warning for public addresses. |
-| `src/anyface/launcher.py` | The `anyface` command for serving existing scripts. |
-| `examples/` | Runnable demos: image resizing, CSV summaries, text tools, a unit converter, QR codes, Markdown to HTML and an async page fetch. |
+| `src/anyface/` | The package. [How it works][architecture-link] explains each part. |
+| `examples/` | Runnable demos: image resizing, CSV summaries, invoices, text tools, a unit converter, QR codes, Markdown to HTML and an async page fetch. |
 | `examples/deploy/`, `examples/huggingface-space/` | The files the deployment guides use, built and checked in CI. |
 | `docs/` | The documentation site, built with MkDocs Material (`pip install -e ".[docs]"`, then `mkdocs serve`). |
 | `tests/` | The test suite. |
+| `benchmarks/` | Start-up, request and upload measurements, with results. |
 
 ## `4` [Usage](#4-usage)
 
@@ -151,13 +147,17 @@ ruff check .
 | *(no flag)* | A command line. Required parameters are positional and the rest are `--options`. Booleans become `--flag` / `--no-flag`. Several functions become subcommands. |
 | `--web` | A web form. `Path` becomes a file upload and choices become dropdowns. A returned `Path`, `bytes` or list of files can be downloaded, and images show inline. |
 | `--api` | A REST API. Each function becomes `POST /<function>` with a JSON body, and interactive docs are at `/docs`. |
-| `--mcp` | An MCP server over stdio, for Claude, Cursor and other MCP clients. |
+| `--mcp` | An MCP server over stdio, for Claude, Cursor and other MCP clients. Add `--http` to share one server over HTTP. |
 
 `--web` and `--api` also accept `--host` and `--port`. The default is `127.0.0.1:8000`. Add `--open` to open the web form, or the API docs for `--api` alone, in your browser once the server is listening.
 
 Use both flags, `--web --api`, to serve the form and the API from one process on one port. The form stays at `/` and the API moves under `/api`, with its docs at `/api/docs`.
 
-Under each result, the web form shows the same call as a command line, and as a `curl` request when the API is served too, so a run that worked in the browser can go straight into a script. With `--token-env`, the `curl` line reads the token from `$ANYFACE_TOKEN` and never shows it. Runs that uploaded a file skip both lines, because the file only exists on the server.
+The web form and the REST API refuse requests larger than 200 MB. Change that with `--max-upload-mb`, for example `python app.py --web --max-upload-mb 50` on a public server, or a larger number for video files on your own machine.
+
+Under each result, the web form shows the same call as a command line, and as a `curl` request when the API is served too, so a run that worked in the browser can go straight into a script. On Windows both lines are written for PowerShell, unless the server was started from Git Bash. With `--token-env`, the `curl` line reads the token from `$ANYFACE_TOKEN` and never shows it. Runs that uploaded a file skip both lines, because the file only exists on the server.
+
+`--timeout SECONDS`, `--max-runs N` and `--max-upload-mb MB` limit how long a function may take, how many run at once and how large a request may be. The [command line page](https://tejo0507.github.io/anyface/cli/#server-options) lists every option.
 
 A result that is a list of dicts with the same keys, or a pandas DataFrame, is shown in the web form as a table with one column per key, and the JSON stays one click away under it. Tables show the first 500 rows.
 
@@ -178,7 +178,7 @@ def process(folder: Path):
         yield f"done: {file.name}"
 ```
 
-`async def ... yield` works the same way. The CLI prints each item on its own line as soon as it arrives, the REST API streams newline-delimited JSON (`application/x-ndjson`, one `{"result": ...}` object per line), and MCP clients get each item as a progress notification and the full list as the result. The web form has no live updates, so it shows every item once the function finishes. If the function raises halfway through, the items already sent stay sent and the stream ends with a clear error: a message on stderr and exit status 1 on the CLI, an `{"error": ...}` line from the REST API, a tool error in MCP, and the partial output above the error in the web form.
+`async def ... yield` works the same way. The CLI prints each item on its own line as soon as it arrives, the REST API streams newline-delimited JSON (`application/x-ndjson`, one `{"result": ...}` object per line), and MCP clients get each item as a progress notification and the full list as the result. The web form lists the items while the function is still running. If the function raises halfway through, the items already sent stay sent and the stream ends with a clear error: a message on stderr and exit status 1 on the CLI, an `{"error": ...}` line from the REST API, a tool error in MCP, and the partial output above the error in the web form.
 
 ### No-code mode
 
@@ -201,6 +201,8 @@ curl -X POST http://127.0.0.1:8000/resize \
      -H "Content-Type: application/json" \
      -d '{"image": "photo.jpg", "width": 400}'
 # {"result": "photo-400px.jpg"}
+
+curl -X POST http://127.0.0.1:8000/resize -F image=@photo.jpg -F width=400     # upload the file
 ```
 
 A browser app on another origin, such as a React app on `localhost:5173`, can call the REST API when you name its origin with the repeatable `--cors-origin` option:
@@ -283,11 +285,12 @@ python text_tools.py --web     # a start page links to each function
 
 ### Shell completion
 
-`--completion bash`, `zsh` or `powershell` prints a completion script for the command line: function names, `--options`, and the choices of a `Literal` or `Enum`, plus the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
+`--completion bash`, `zsh`, `fish` or `powershell` prints a completion script for the command line: function names, `--options`, and the choices of a `Literal` or `Enum`, plus the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
 
 ```bash
 source <(./text_tools.py --completion bash)                     # in ~/.bashrc
 source <(./text_tools.py --completion zsh)                      # in ~/.zshrc, after compinit
+./text_tools.py --completion fish | source                              # in ~/.config/fish/config.fish
 ./text_tools.py --completion powershell | Out-String | Invoke-Expression   # in $PROFILE
 ```
 
@@ -306,6 +309,13 @@ app = App(title="Image tools")
 def resize(...): ...
 
 app.run(["--web", "--port", "9000"])
+```
+
+The decorator takes options for a single function, such as another name, a time limit, or the interfaces that may offer it:
+
+```python
+@app(name="shrink", timeout=30, interfaces=["cli", "web"])
+def resize_to_fit(...): ...
 ```
 
 ### In a notebook
@@ -327,19 +337,30 @@ server.stop()       # frees the port, so serve() can be called again
 | --- | --- | --- | --- |
 | `str`, `int`, `float` | value | text or number box | string, integer, number |
 | `bool` | `--flag` / `--no-flag` | checkbox | boolean |
-| `Path` | file path | file upload | string path |
-| `datetime.date` | `2026-12-08` | date picker | string (`date`) |
-| `datetime.datetime` | `2026-12-08T14:30:00Z` | local date and time picker | string (`date-time`) |
-| `Decimal`, `UUID` | value | text box | string |
-| `Literal["a", "b"]` or an `Enum` | one of the choices | dropdown | enum |
-| `list[str]`, `list[int]`, `list[float]` | several values | one item per line | array |
-| `list[Literal[...]]`, `list[Enum]` | several choices | one checkbox per choice | array of enum |
-| `list[date]`, `list[datetime]` | several values | one item per line | array of string (`date` / `date-time`) |
-| `list[Path]` | several paths | multi-file upload | array of paths |
-| `tuple[X, ...]`, `set[X]`, `frozenset[X]` | like a list | like a list | array |
-| `dict[str, X]` with `X` as `str`, `int`, `float` or `bool` | `--labels key=value`, repeated | one `key=value` per line | object |
-| a dataclass or Pydantic model | `--size-width` per field | grouped fields | object |
+| `Path`, `bytes` | file path | file upload | path or base64 text, or an upload in the REST API |
+| `date`, `time`, `datetime` | `2026-12-08T14:30:00Z` | date and time pickers | string |
+| `timedelta`, `Decimal`, `UUID` | value | text box | string |
+| `Literal["a", "b"]` or an `Enum` | one of the choices | dropdown, or checkboxes for a list | enum |
+| `list[X]`, `set[X]`, `tuple[X, ...]` | several values | one item per line | array |
+| `tuple[int, str]` | one value per position | one input per position | array of fixed length |
+| `dict[str, X]` | `--labels key=value`, repeated | one `key=value` per line | object |
+| a dataclass, Pydantic model, `TypedDict` or `NamedTuple` | `--size-width` per field | grouped fields | object |
+| lists of models and other nested types | JSON | JSON box | array or object |
+| `X \| Y` | the first type that fits | text box | any of the types |
 | `X \| None` or `Optional[X]` | optional | optional | nullable |
+
+The [types page][types-link] has the full list.
+
+Limits go in `Annotated`, and every interface enforces them:
+
+```python
+from anyface import Limits, anyface
+
+@anyface
+def resize(width: Annotated[int, "New width.", Limits(ge=1, le=10_000)] = 800): ...
+```
+
+`Ge(1)` from annotated-types and `Field(ge=1)` from Pydantic work the same way. For a type anyface doesn't know, [`register_type()`][register-link] teaches it once for all four interfaces.
 
 A dataclass or Pydantic model parameter gets one input per field, and the function receives an instance of it:
 
@@ -353,19 +374,19 @@ class Size:
 def resize(image: Path, size: Size) -> Path: ...
 ```
 
-On the command line each field is an option named after the parameter (`--size-width 800 --size-height 400`), the web form groups the fields under the parameter's name, and the REST API and MCP take a nested object (`{"size": {"width": 800}}`). Defaults come from the class, or from a default instance such as `size: Size = Size(800, 600)`. Pydantic validators and `__post_init__` checks run as usual, and their errors are shown like any other input error. Fields can use every type in the table except another model.
+On the command line each field is an option named after the parameter (`--size-width 800 --size-height 400`), the web form groups the fields under the parameter's name, and the REST API and MCP take a nested object (`{"size": {"width": 800}}`). Defaults come from the class, or from a default instance such as `size: Size = Size(800, 600)`. Pydantic validators and `__post_init__` checks run as usual, and their errors are shown like any other input error. Models can hold other models, and the option names join up: `--thumb-size-width 200`.
 
-Tuples and sets take the same values as a list, and the function gets back the type it asked for, so a `set[str]` drops repeated items. Fixed-length tuples such as `tuple[int, int]` are not supported yet.
+Tuples and sets take the same values as a list, and the function gets back the type it asked for, so a `set[str]` drops repeated items.
 
 Datetimes are passed on with or without a timezone, as given. The web picker has no timezone, so it starts blank for a timezone-aware default, and a blank field uses that default.
 
-`async def` functions work in every interface. Parameters without a type hint are treated as `str`, or take the type of their default value.
+`async def` functions work in every interface. Parameters without a type hint take the type of their default value. Without a default, text from the command line and the web form stays text, and the REST API and MCP pass any JSON value on as it is.
 
-A function can return `bytes`, for an image or a PDF made in memory. The CLI writes them as they are when the output is redirected (`python app.py > out.png`), the web form offers them as a download, and the REST API and MCP send them as base64.
+A function can return `bytes`, for an image or a PDF made in memory. The CLI writes them as they are when the output is redirected (`python app.py > out.png`), the web form offers them as a download, the REST API sends them as base64 or as a file, and MCP sends images as images. In Windows PowerShell, save it with `cmd /c --% python app.py > out.png`, because PowerShell changes binary output.
 
 ### Progress for slow functions
 
-In the web form, a run that takes more than two seconds moves to a page that refreshes every second until the result is ready, so a slow function never looks stuck. To show real progress, give the function a parameter typed `Progress` and call it as the work goes on:
+In the web form, a run that takes more than two seconds moves to its own page, which updates in place until the result is ready, so a slow function never looks stuck. To show real progress, give the function a parameter typed `Progress` and call it as the work goes on:
 
 ```python
 from anyface import Progress, anyface
@@ -391,7 +412,7 @@ def resize(width: Annotated[int, "New width in pixels."] = 800): ...
 
 `Annotated[int, Field(description="...")]` from pydantic and `Annotated[int, Doc("...")]` from `typing_extensions` work too, and a plain string wins if a parameter has both.
 
-Or keep the docstrings you already have. Google and NumPy styles both work. The first paragraph becomes the function's description, and the `Args:` or `Parameters` section gives each parameter its help text.
+Or keep the docstrings you already have. Google, NumPy and Sphinx styles all work. The first paragraph becomes the function's description, and the parameter section gives each parameter its help text.
 
 ## `6` [Security](#6-security)
 
@@ -401,11 +422,12 @@ anyface is built for running your own functions on your own machine, and the def
 | --- | --- |
 | Listens on `127.0.0.1` only | Other machines on the network reaching your functions |
 | Rejects requests not addressed to localhost | DNS rebinding, where a malicious site points its domain at your machine |
-| Same-origin check on form submissions | Cross-site request forgery from other websites |
+| Same-origin check on every `POST`, to the form and the API | Cross-site request forgery from other websites |
 | Optional token with `--token-env` | Strangers running your functions on a shared network |
-| JSON-only REST API | HTML forms on other sites calling the API |
-| Private upload folder, deleted on shutdown | Uploads escaping their folder, and leftover files |
-| 200 MB request limit | A single request exhausting memory |
+| Uploads only for `Path` parameters on a public address | Callers reading files of their choice from the server |
+| Private upload folder, deleted with its run | Uploads escaping their folder, and leftover files |
+| 200 MB request limit, written to disk as it arrives | A single request exhausting memory |
+| At most 64 runs at once, and an optional `--timeout` | A burst of slow calls taking over the machine |
 | Download-only files, strict CSP, `nosniff`, no framing | Returned HTML or SVG files running scripts, and clickjacking |
 
 ### Requiring a token
@@ -423,7 +445,7 @@ python app.py --api --host 0.0.0.0 --token-env ANYFACE_TOKEN
 - The token is read only from the environment, never from the command line, where it would show up in shell history and process lists. Tokens shorter than 16 characters are refused, and comparisons run in constant time.
 
 > [!WARNING]
-> Without `--token-env`, anyone who can reach a server on `--host 0.0.0.0` can run your functions, and anyface prints a warning when you do this. anyface serves plain HTTP, so on an untrusted network put a TLS proxy such as Caddy in front, or the token can be read in transit. `Path` parameters are real file paths, so through the REST API and MCP, the caller chooses which file your function reads.
+> Without `--token-env`, anyone who can reach a server on `--host 0.0.0.0` can run your functions, and anyface prints a warning when you do this. anyface serves plain HTTP, so on an untrusted network put a TLS proxy such as Caddy in front, or the token can be read in transit. anyface is not a sandbox: a function runs with all the rights of the process that serves it.
 
 ### Behind a reverse proxy on a sub-path
 
@@ -466,6 +488,7 @@ Tools people have made with anyface, starting with the examples in this reposito
 
 - [CSV summary](examples/csv_summary.py) (CLI, web form, REST API): summarizes each column of a CSV file, with the minimum, maximum and mean for number columns and a count of distinct values for the rest.
 - [Image resizer](examples/resize_image.py) (CLI, web form, MCP): resizes a picture to a chosen width, optionally converting it to black and white.
+- [Invoice](examples/invoice.py) (CLI, web form, REST API, MCP): adds up a customer's order lines with nested models, limits and exact decimal amounts.
 - [Text tools](examples/text_tools.py) (CLI, web form): counts words, makes URL-friendly slugs and changes the case of lines of text, as three functions in one file.
 
 Built something with anyface? Open a pull request adding your tool to this list; small scripts count too. [CONTRIBUTING.md][contributing-link] explains how to add an entry.
@@ -482,19 +505,35 @@ Yes. `python app.py --web --api` serves the form at `/` and the API at `/api` on
 Windows sometimes reserves that port range. anyface reports this clearly. Choose another port with `--port 8080`.
 
 **What happens with an unsupported parameter type?**
-You get a clear error when the function is registered, naming the parameter and its type. The `anyface` command skips that function with a note instead.
+You get a clear error when the function is registered, naming the parameter and its type. The `anyface` command skips that function with a note instead. You can teach anyface the type with [`register_type()`][register-link].
+
+**Can I stop a function that takes too long?**
+`--timeout 30` ends the wait after 30 seconds. An `async def` function is cancelled. Python can't stop a plain function from outside, so it goes on in the background until it returns or reports progress.
+
+**I'm coming from 0.5 or earlier. What changed?**
+Most programs work unchanged. [Upgrading to 1.0][migration-link] lists what behaves differently.
 
 **Can I deploy it publicly?**
 Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Caddy guide][deploy-link] sets up a container with token login and HTTPS, and the [Hugging Face Spaces guide][spaces-link] puts a tool online for free. See also [Requiring a token](#requiring-a-token).
 
 ## `10` [Roadmap](#10-roadmap)
 
-- [x] Pydantic models and dataclasses as parameters
-- [x] Progress reporting for long-running functions in the web form
-- [ ] Enforce min, max and length limits from `Annotated` metadata (#16)
-- [x] MCP over Streamable HTTP with `--mcp --http` (#17)
-- [x] Serving `--web` and `--api` from one process
-- [x] Optional token authentication for servers on public addresses
+**Done in 1.0**
+
+- [x] Limits from `Annotated` metadata, nested models and your own types (#16, #96, #73)
+- [x] File uploads and result schemas in the REST API (#34, #69)
+- [x] Timeouts, run limits and an upload limit you can change (#70, #97)
+- [x] Live output in the web form (#95)
+
+**Next**
+
+- [ ] A Stop button for running jobs in the web form (#100)
+
+**Being considered**
+
+- Running a function in a separate process, so a timeout can stop it for good
+- Results that survive a restart of the web form
+- More than one token, each with its own set of functions
 
 Suggestions are welcome in [Issues][issues-link].
 
@@ -524,6 +563,10 @@ anyface is [MIT][license-link] licensed. Copyright © 2026 Tejo Sridhar M V S.
 [pypi-shield]: https://img.shields.io/pypi/v/anyface-py?style=flat-square&label=PyPI&color=3775A9
 [pypi-link]: https://pypi.org/project/anyface-py/
 [docs-link]: https://tejo0507.github.io/anyface/
+[types-link]: https://tejo0507.github.io/anyface/types/
+[register-link]: https://tejo0507.github.io/anyface/types/#your-own-types
+[architecture-link]: https://tejo0507.github.io/anyface/architecture/
+[migration-link]: https://tejo0507.github.io/anyface/migration/
 [deploy-link]: https://tejo0507.github.io/anyface/deploy/
 [spaces-link]: https://tejo0507.github.io/anyface/huggingface-spaces/
 [stars-shield]: https://img.shields.io/github/stars/Tejo0507/anyface?style=flat-square&label=stars
@@ -544,5 +587,5 @@ anyface is [MIT][license-link] licensed. Copyright © 2026 Tejo Sridhar M V S.
 [license-link]: https://github.com/Tejo0507/anyface/blob/main/LICENSE
 [contributing-link]: https://github.com/Tejo0507/anyface/blob/main/CONTRIBUTING.md
 [security-link]: https://github.com/Tejo0507/anyface/blob/main/SECURITY.md
-[status-shield]: https://img.shields.io/badge/status-alpha-orange?style=flat-square
+[status-shield]: https://img.shields.io/badge/status-beta-blue?style=flat-square
 [issues-link]: https://github.com/Tejo0507/anyface/issues

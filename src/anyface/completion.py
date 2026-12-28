@@ -4,19 +4,17 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from anyface.spec import FunctionSpec, Param, option_name
+from anyface.cli import positional_names
+from anyface.spec import FunctionSpec, Param, option_params
 
-SHELLS = ("bash", "zsh", "powershell")
+SHELLS = ("bash", "zsh", "fish", "powershell")
 SERVER_FLAGS = ("--web", "--api", "--mcp")
-# The name used for "a server flag was seen", where the server's own options are offered.
 SERVE = "--serve"
-# Words outside this set could break out of the quotes in a script, so such choices are left out.
 SAFE_WORD = re.compile(r"[A-Za-z0-9._:/@+=-]+")
 
 
 @dataclass
 class Words:
-    # What to offer after a command: its options, and the choices after an option or for a positional.
     options: list[str] = field(default_factory=lambda: ["--help"])
     values: dict[str, list[str]] = field(default_factory=dict)
     positional: list[str] = field(default_factory=list)
@@ -35,19 +33,20 @@ def completion_script(specs: list[FunctionSpec], prog: str, shell: str, server_o
         return bash_script(commands, prog)
     if shell == "zsh":
         return zsh_script(commands, prog)
+    if shell == "fish":
+        return fish_script(commands, prog)
     return powershell_script(commands, prog)
 
 
 def command_words(spec: FunctionSpec) -> Words:
     words = Words()
+    positional = positional_names(spec.params)
     for param in spec.params:
-        if param.kind == "model":
-            for item in param.fields:
-                add_option(words, item, option_name(item, param))
-        elif param.required and param.kind not in ("bool", "dict"):
+        if param.name in positional:
             words.positional.extend(choice_words(param))
-        else:
-            add_option(words, param, option_name(param))
+            continue
+        for flag, item in option_params(param):
+            add_option(words, item, flag)
     return words
 
 
@@ -70,10 +69,7 @@ def function_name(prog: str) -> str:
 
 
 def shell_cases(commands: dict[str, Words], assign: Callable[[list[str]], str]) -> tuple[str, str, str]:
-    # The pieces both bash and zsh use: the line that spots a command name, the choices after an option,
-    # and the words for each command.
     names = "|".join(name for name in commands if name and name != SERVE)
-    # A single function has no command names, so no word picks a command.
     pick = f'            {names}) [[ -z "$command" ]] && command="$word" ;;\n' if names else ""
     values = "".join(
         f'        "{name}|{flag}") {assign(choices)} ;;\n'
@@ -132,6 +128,36 @@ def zsh_script(commands: dict[str, Words], prog: str) -> str:
     compadd -a choices || _files
 }}
 compdef {name} {prog}
+"""
+
+
+def fish_script(commands: dict[str, Words], prog: str) -> str:
+    serve = (
+        "contains -- --web (commandline -opc); or contains -- --api (commandline -opc); "
+        "or contains -- --mcp (commandline -opc)"
+    )
+    not_serve = f"not begin; {serve}; end"
+
+    def condition(name: str) -> str:
+        if name == SERVE:
+            return serve
+        base = f"__fish_seen_subcommand_from {name}" if name else "__fish_use_subcommand"
+        return f"{base}; and {not_serve}"
+
+    lines = []
+    for name, words in commands.items():
+        guard = condition(name)
+        if words.values:
+            guard += "; and not __fish_prev_arg_in " + " ".join(words.values)
+        lines.append(f'complete -c {prog} -f -n "{guard}" -a "{" ".join(words.all)}"')
+        for flag, choices in words.values.items():
+            lines.append(
+                f'complete -c {prog} -f -n "{condition(name)}; and __fish_prev_arg_in {flag}" -a "{" ".join(choices)}"'
+            )
+    body = "\n".join(lines)
+    return f"""# fish completion for {prog}, made by anyface. Load it in ~/.config/fish/config.fish with:
+#   {prog} --completion fish | source
+{body}
 """
 
 
