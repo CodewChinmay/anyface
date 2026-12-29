@@ -73,8 +73,9 @@ SECURITY_HEADERS = (
     ("Referrer-Policy", "same-origin"),
     (
         "Content-Security-Policy",
-        f"default-src 'none'; script-src '{PAGE_SCRIPT_HASH}'; style-src 'unsafe-inline'; img-src 'self'; "
-        "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        f"default-src 'none'; script-src '{PAGE_SCRIPT_HASH}'; style-src 'unsafe-inline'; "
+        "img-src 'self'; media-src 'self'; connect-src 'self'; form-action 'self'; "
+        "base-uri 'none'; frame-ancestors 'none'",
     ),
 )
 
