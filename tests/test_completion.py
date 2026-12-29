@@ -88,7 +88,7 @@ def test_zsh_completion_offers_commands_options_and_choices(tmp_path, capsys, ty
 def test_fish_completion_offers_commands_options_and_choices(tmp_path, capsys, typed, offered):
     path = script(tmp_path, capsys, "fish")
     run = subprocess.run(
-        ["fish", "-c", 'source $argv[1]; complete -C $argv[2]', "fish", path, " ".join(typed)],
+        ["fish", "-c", "source $argv[1]; complete -C $argv[2]", "fish", path, " ".join(typed)],
         capture_output=True,
         text=True,
     )
