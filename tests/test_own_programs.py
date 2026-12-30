@@ -1,5 +1,7 @@
+import gzip
 import io
 import os
+import struct
 import subprocess
 import sys
 import wave
@@ -195,6 +197,31 @@ def test_a_sound_is_offered_as_a_wav_file():
 )
 def test_returned_sound_and_video_bytes_keep_their_extension(content, suffix):
     assert guess_suffix(content) == suffix
+
+
+def test_returned_svg_bmp_and_gzip_bytes_keep_their_extension():
+    bmp = b"BM" + struct.pack("<IHHI", 58, 0, 0, 54) + struct.pack("<IiiHH", 40, 1, 1, 1, 24)
+    bmp += bytes(24) + b"\x00\x00\xff\x00"
+    cases = [
+        (b'<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>', ".svg"),
+        (b'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>', ".svg"),
+        (b" \n\t<svg></svg>", ".svg"),
+        (b"\xef\xbb\xbf<!-- drawn --><!DOCTYPE svg><svg/>", ".svg"),
+        (b"<!--x-->" * 100 + b"<svg/>", ".svg"),
+        (b"<!--x-->" * 1000 + b"<svg/>", ".bin"),
+        (bmp, ".bmp"),
+        (gzip.compress(b"hello"), ".gz"),
+        (b"<svgx></svgx>", ".bin"),
+        (b'<?xml version="1.0"?><html><svg></svg></html>', ".bin"),
+        (b"<!DOCTYPE html><svg></svg>", ".bin"),
+        (b"BM this is ordinary text, not a picture", ".bin"),
+        (b"BM" + struct.pack("<IHHI", 26, 0, 0, 26) + struct.pack("<I", 40) + bytes(8), ".bin"),
+        (b"\x1f\x8b\x08", ".bin"),
+        (b"\x1f\x8b\x07" + bytes(7), ".bin"),
+        (b"\x1f\x8b\x08\xe0" + bytes(6), ".bin"),
+    ]
+    for content, suffix in cases:
+        assert guess_suffix(content) == suffix, content
 
 
 def test_empty_zip_download_keeps_its_extension():
