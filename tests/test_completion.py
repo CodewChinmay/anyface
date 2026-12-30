@@ -98,7 +98,11 @@ def test_fish_completion_offers_commands_options_and_choices(tmp_path, capsys, t
 @pytest.mark.skipif(not shutil.which("fish"), reason="needs fish")
 @pytest.mark.parametrize(
     ("typed", "offered"),
-    [("tool.py photo.png --s", "--sharp"), ("tool.py photo.png --format ", "png jpg"), ("tool.py --web --po", "--port")],
+    [
+        ("tool.py photo.png --s", "--sharp"),
+        ("tool.py photo.png --format ", "png jpg"),
+        ("tool.py --web --po", "--port"),
+    ],
 )
 def test_fish_completes_a_single_function_after_its_first_value(tmp_path, capsys, typed, offered):
     app = App()

@@ -294,7 +294,7 @@ python text_tools.py --web     # a start page links to each function
 ```bash
 source <(./text_tools.py --completion bash)                     # in ~/.bashrc
 source <(./text_tools.py --completion zsh)                      # in ~/.zshrc, after compinit
-./text_tools.py --completion fish | source                        # in ~/.config/fish/config.fish
+./text_tools.py --completion fish | source                      # in ~/.config/fish/config.fish
 ./text_tools.py --completion powershell | Out-String | Invoke-Expression   # in $PROFILE
 ```
 
