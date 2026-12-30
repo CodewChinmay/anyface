@@ -1,21 +1,29 @@
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
 from typing import Any
 
-from anyface.output import frame_rows, to_jsonable, to_text
+from anyface.output import frame_rows, key_text, to_jsonable, to_text
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
+AUDIO_SUFFIXES = {".wav", ".mp3", ".ogg", ".m4a", ".flac", ".aac"}
+VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 MAX_TABLE_ROWS = 500
 
-Linker = Callable[["Path | bytes"], "tuple[str, str]"]
+Linker = Callable[["Path | bytes | io.BytesIO", "str | None"], "tuple[str, str]"]
 
 
 def is_file_result(value: Any) -> bool:
-    return isinstance(value, (bytes, bytearray)) or (isinstance(value, Path) and value.is_file())
+    return (
+        isinstance(value, (bytes, bytearray))
+        or (isinstance(value, io.BytesIO) and not value.closed)
+        or (isinstance(value, Path) and value.is_file())
+    )
 
 
 def result_parts(result: Any, link: Linker) -> str:
@@ -25,15 +33,25 @@ def result_parts(result: Any, link: Linker) -> str:
         return "".join(file_block(item, link) if is_file_result(item) else text_block(item) for item in result)
     rows = table_rows(result)
     if rows is not None:
-        return f"{table_block(rows)}<details><summary>JSON</summary>{text_block(rows)}</details>"
+        address, name = link(table_csv(rows), "result.csv")
+        download = f'<p class="table-note"><a href="{escape(address)}" download="{escape(name)}">Download CSV</a></p>'
+        return f"{table_block(rows)}{download}<details><summary>JSON</summary>{text_block(rows)}</details>"
     return text_block(result)
 
 
-def file_block(result: Path | bytes, link: Linker) -> str:
-    address, name = link(result)
+def file_block(result: Path | bytes | io.BytesIO, link: Linker) -> str:
+    address, name = link(result, None)
     href, shown = escape(address), escape(name)
-    image = f'<img src="{href}" alt="{shown}">' if Path(name).suffix.lower() in IMAGE_SUFFIXES else ""
-    return f'<div class="file">{image}<a href="{href}" download="{shown}">Download {shown}</a></div>'
+    suffix = Path(name).suffix.lower()
+    if suffix in IMAGE_SUFFIXES:
+        preview = f'<img src="{href}" alt="{shown}">'
+    elif suffix in AUDIO_SUFFIXES:
+        preview = f'<audio controls src="{href}"></audio>'
+    elif suffix in VIDEO_SUFFIXES:
+        preview = f'<video controls src="{href}"></video>'
+    else:
+        preview = ""
+    return f'<div class="file">{preview}<a href="{href}" download="{shown}">Download {shown}</a></div>'
 
 
 def table_rows(result: Any) -> list[dict[Any, Any]] | None:
@@ -47,6 +65,25 @@ def table_rows(result: Any) -> list[dict[Any, Any]] | None:
     return list(rows)
 
 
+def csv_cell(value: Any) -> str:
+    plain = to_jsonable(value)
+    if plain is None:
+        return ""
+    if isinstance(plain, str):
+        return "'" + plain if plain.lstrip().startswith(("=", "+", "-", "@")) else plain
+    return json.dumps(plain, ensure_ascii=False)
+
+
+def table_csv(rows: list[dict[Any, Any]]) -> bytes:
+    keys = list(rows[0])
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow(csv_cell(key_text(key)) for key in keys)
+    for row in rows:
+        writer.writerow(csv_cell(row[key]) for key in keys)
+    return output.getvalue().encode("utf-8-sig")
+
+
 def table_block(rows: list[dict[Any, Any]]) -> str:
     keys = list(rows[0])
     numeric = {key for key in keys if all(is_number(row[key]) or row[key] is None for row in rows)}
@@ -58,7 +95,7 @@ def table_block(rows: list[dict[Any, Any]]) -> str:
         left_out = len(rows) - MAX_TABLE_ROWS
         note = (
             f'<p class="table-note">Showing the first {MAX_TABLE_ROWS} of {len(rows)} rows; '
-            f"{left_out} more are in the JSON.</p>"
+            f"{left_out} more are in the CSV and the JSON.</p>"
         )
     return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
 

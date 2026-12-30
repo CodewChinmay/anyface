@@ -4,8 +4,16 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- Download all web table rows as an Excel-compatible CSV, including rows beyond the preview.
+- `--completion fish` prints a completion script for the fish shell.
+- The web form plays returned audio and video files, and its downloads answer `Range` requests, so the player can jump ahead.
+
 ### Fixed
 - Empty ZIP archives returned as bytes download as `result.zip` instead of `result.bin`.
+- Returned MP3, OGG, FLAC and MP4 bytes download as `result.mp3`, `result.ogg`, `result.flac` and `result.mp4` instead of `result.bin`.
+- Returned SVG, BMP and gzip bytes download as `result.svg`, `result.bmp` and `result.gz` instead of `result.bin`, and the web form shows the SVG and BMP as pictures.
+- A returned `io.BytesIO` is offered as a file like returned `bytes`, and a returned `io.StringIO` is shown as text like a returned `str`, in every interface.
 
 ## [1.0.2] - 2026-12-28
 

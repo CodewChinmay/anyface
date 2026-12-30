@@ -1,4 +1,5 @@
 import asyncio
+import io
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,13 +91,23 @@ def test_input_and_function_errors_reach_the_model():
 
 
 def test_images_are_sent_as_images():
-    def picture() -> bytes:
-        return b"\x89PNG\r\n\x1a\npixels"
+    def picture() -> io.BytesIO:
+        buffer = io.BytesIO(b"\x89PNG\r\n\x1a\npixels")
+        buffer.seek(5)
+        return buffer
 
-    server, _ = tools_of(picture)
+    def note() -> io.StringIO:
+        buffer = io.StringIO("hello\nworld")
+        buffer.seek(5)
+        return buffer
+
+    server, _ = tools_of(picture, note)
     result = call(server, "picture", {})
     content = getattr(result, "content", None) or result
     assert content[0].type == "image" and field(content[0], "mime_type", "mimeType") == "image/png"
+    result = call(server, "note", {})
+    content = getattr(result, "content", None) or result
+    assert content[0].type == "text" and content[0].text == "hello\nworld"
 
 
 def test_hints_about_a_tool_are_passed_on_only_when_given():

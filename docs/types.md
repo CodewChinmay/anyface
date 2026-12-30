@@ -131,7 +131,7 @@ Datetimes are passed on with or without a timezone, as given. The web picker has
 
 Results become plain JSON: text, numbers, lists and dicts as they are, and dataclasses, models, `Path`, dates, durations, `Decimal`, `UUID`, `Enum`, NumPy arrays and pandas or Polars data frames in their JSON form. `NaN` and infinity become `null`, because JSON has no word for them. A result that contains itself is a clear error.
 
-A returned `bytes` value is written as it is by the command line, offered as a download by the web form, and sent as base64 by the REST API. MCP sends images as images.
+A returned `bytes` value is written as it is by the command line, offered as a download by the web form, and sent as base64 by the REST API. MCP sends images as images. A returned `io.BytesIO` behaves like `bytes`, and a returned `io.StringIO` behaves like text.
 
 A return type hint also describes the result: it becomes the response schema in the OpenAPI document and the output schema of the MCP tool.
 

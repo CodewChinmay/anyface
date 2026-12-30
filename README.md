@@ -289,11 +289,12 @@ python text_tools.py --web     # a start page links to each function
 
 ### Shell completion
 
-`--completion bash`, `zsh` or `powershell` prints a completion script for the command line: function names, `--options`, and the choices of a `Literal` or `Enum`, plus the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
+`--completion bash`, `zsh`, `fish` or `powershell` prints a completion script for the command line: function names, `--options`, and the choices of a `Literal` or `Enum`, plus the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
 
 ```bash
 source <(./text_tools.py --completion bash)                     # in ~/.bashrc
 source <(./text_tools.py --completion zsh)                      # in ~/.zshrc, after compinit
+./text_tools.py --completion fish | source                      # in ~/.config/fish/config.fish
 ./text_tools.py --completion powershell | Out-String | Invoke-Expression   # in $PROFILE
 ```
 
@@ -385,7 +386,7 @@ Datetimes are passed on with or without a timezone, as given. The web picker has
 
 `async def` functions work in every interface. Parameters without a type hint take the type of their default value. Without a default, text from the command line and the web form stays text, and the REST API and MCP pass any JSON value on as it is.
 
-A function can return `bytes`, for an image or a PDF made in memory. The CLI writes them as they are when the output is redirected (`python app.py > out.png`), the web form offers them as a download, the REST API sends them as base64 or as a file, and MCP sends images as images. In Windows PowerShell, save it with `cmd /c --% python app.py > out.png`, because PowerShell changes binary output.
+A function can return `bytes`, for an image or a PDF made in memory. The CLI writes them as they are when the output is redirected (`python app.py > out.png`), the web form offers them as a download, the REST API sends them as base64 or as a file, and MCP sends images as images. Returning an `io.BytesIO` works the same way, and an `io.StringIO` is shown as text. In Windows PowerShell, save it with `cmd /c --% python app.py > out.png`, because PowerShell changes binary output.
 
 ### Progress for slow functions
 
