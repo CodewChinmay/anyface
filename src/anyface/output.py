@@ -5,6 +5,7 @@ import collections.abc
 import dataclasses
 import datetime
 import enum
+import io
 import json
 import math
 from pathlib import Path
@@ -40,7 +41,16 @@ LISTED_TYPES = (
 )
 
 
+def buffer_contents(value: Any) -> Any:
+    if isinstance(value, (io.BytesIO, io.StringIO)) and not value.closed:
+        return value.getvalue()
+    return value
+
+
 def to_jsonable(value: Any, parents: frozenset[int] = frozenset()) -> Any:
+    value = buffer_contents(value)
+    if isinstance(value, (io.BytesIO, io.StringIO)):
+        return well_formed(str(value))
     if type(value) in PLAIN_TYPES:
         return value
     if type(value) is str:
@@ -199,6 +209,7 @@ def frame_rows(value: Any) -> list[Any] | None:
 
 
 def to_line(value: Any) -> str:
+    value = buffer_contents(value)
     if isinstance(value, str):
         return value
     return to_json(value)
@@ -210,6 +221,7 @@ def to_json(value: Any, compact: bool = False) -> str:
 
 
 def to_text(value: Any) -> str | None:
+    value = buffer_contents(value)
     if value is None or type(value) is str:
         return value
     if isinstance(value, float):

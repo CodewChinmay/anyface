@@ -15,11 +15,15 @@ AUDIO_SUFFIXES = {".wav", ".mp3", ".ogg", ".m4a", ".flac", ".aac"}
 VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 MAX_TABLE_ROWS = 500
 
-Linker = Callable[["Path | bytes", "str | None"], "tuple[str, str]"]
+Linker = Callable[["Path | bytes | io.BytesIO", "str | None"], "tuple[str, str]"]
 
 
 def is_file_result(value: Any) -> bool:
-    return isinstance(value, (bytes, bytearray)) or (isinstance(value, Path) and value.is_file())
+    return (
+        isinstance(value, (bytes, bytearray))
+        or (isinstance(value, io.BytesIO) and not value.closed)
+        or (isinstance(value, Path) and value.is_file())
+    )
 
 
 def result_parts(result: Any, link: Linker) -> str:
@@ -35,7 +39,7 @@ def result_parts(result: Any, link: Linker) -> str:
     return text_block(result)
 
 
-def file_block(result: Path | bytes, link: Linker) -> str:
+def file_block(result: Path | bytes | io.BytesIO, link: Linker) -> str:
     address, name = link(result, None)
     href, shown = escape(address), escape(name)
     suffix = Path(name).suffix.lower()

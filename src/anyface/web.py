@@ -4,6 +4,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import io
 import mimetypes
 import re
 import secrets
@@ -28,7 +29,7 @@ from anyface.execution import Run, Runner, TooManyRuns
 from anyface.forms import FormState, read_inputs, render_inputs, title_case
 from anyface.network import check_port_free, display_host, local_url, port_message, proxy_note
 from anyface.options import DEFAULT_MAX_UPLOAD_MB, MEGABYTE, ServerOptions, clean_root_path
-from anyface.output import guess_suffix, to_line
+from anyface.output import buffer_contents, guess_suffix, to_line
 from anyface.params import Param
 from anyface.progress import progress_text
 from anyface.results import error_box, result_parts
@@ -367,9 +368,10 @@ class WebApp:
         parts = result_parts(result, lambda file, name: self.offer_file(job, file, name))
         return f'<section class="card result"><h2>Result</h2>{parts}{commands_html}</section>'
 
-    def offer_file(self, job: Job, result: Path | bytes, name: str | None) -> tuple[str, str]:
+    def offer_file(self, job: Job, result: Path | bytes | io.BytesIO, name: str | None) -> tuple[str, str]:
         if not isinstance(result, Path):
-            result = job.folder.save(name or "result" + guess_suffix(bytes(result)), bytes(result))
+            contents = bytes(buffer_contents(result))
+            result = job.folder.save(name or "result" + guess_suffix(contents), contents)
         token = secrets.token_urlsafe(16)
         self.downloads[token] = result
         job.downloads.append(token)

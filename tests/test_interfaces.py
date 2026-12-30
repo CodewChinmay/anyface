@@ -797,6 +797,18 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
     def media() -> list:
         return [song, clip]
 
+    @app
+    def report() -> io.BytesIO:
+        buffer = io.BytesIO(b"%PDF-1.4 contents")
+        buffer.seek(5)
+        return buffer
+
+    @app
+    def note() -> io.StringIO:
+        buffer = io.StringIO("hello\nworld")
+        buffer.seek(5)
+        return buffer
+
     with closing(WebApp(list(app.specs.values()), "Tools")) as web:
         page = web.handle_post("/run/picture", "application/x-www-form-urlencoded", b"").body.decode()
         assert '<img src="/download/' in page and 'download="result.png"' in page
@@ -814,6 +826,14 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
         assert '<video controls src="/download/' in page and 'download="clip.mp4"' in page
         assert page.index("<audio") < page.index('download="song.mp3"')
         assert page.index("<video") < page.index('download="clip.mp4"')
+
+        page = web.handle_post("/run/report", "application/x-www-form-urlencoded", b"").body.decode()
+        assert 'download="result.pdf"' in page
+        download = web.handle_get(re.search(r'href="(/download/[^\"]+)"', page)[1])
+        assert download.file.read_bytes() == b"%PDF-1.4 contents"
+
+        page = web.handle_post("/run/note", "application/x-www-form-urlencoded", b"").body.decode()
+        assert "<pre>hello\nworld</pre>" in page
 
 
 def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
@@ -834,6 +854,39 @@ def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
 
     client = TestClient(create_api(list(app.specs.values()), "Tools"), base_url="http://localhost")
     assert base64.b64decode(client.post("/blob", json={}).json()["result"]) == b"\x00\xffdata"
+
+
+def test_returned_buffers_are_raw_on_the_cli_and_plain_in_the_api(capsysbinary):
+    import base64
+
+    from fastapi.testclient import TestClient
+
+    from anyface.rest import create_api
+
+    app = App()
+
+    @app
+    def report() -> io.BytesIO:
+        buffer = io.BytesIO(b"%PDF-1.4 contents")
+        buffer.seek(5)
+        return buffer
+
+    @app
+    def note() -> io.StringIO:
+        buffer = io.StringIO("hello\nworld")
+        buffer.seek(5)
+        return buffer
+
+    app.run(["report"])
+    assert capsysbinary.readouterr().out == b"%PDF-1.4 contents"
+    app.run(["note"])
+    assert capsysbinary.readouterr().out == b"hello\nworld\n"
+
+    client = TestClient(create_api(list(app.specs.values()), "Tools"), base_url="http://localhost")
+    assert base64.b64decode(client.post("/report", json={}).json()["result"]) == b"%PDF-1.4 contents"
+    response = client.post("/report", headers={"Accept": "application/octet-stream"})
+    assert response.content == b"%PDF-1.4 contents" and "result.pdf" in response.headers["content-disposition"]
+    assert client.post("/note", json={}).json() == {"result": "hello\nworld"}
 
 
 def progress_app(release=None) -> App:
