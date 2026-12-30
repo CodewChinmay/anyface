@@ -364,12 +364,12 @@ class WebApp:
             return error_box(f"The result can't be shown: {error}.")
 
     def result_box(self, job: Job, result: Any, commands_html: str = "") -> str:
-        parts = result_parts(result, lambda file: self.offer_file(job, file))
+        parts = result_parts(result, lambda file, name: self.offer_file(job, file, name))
         return f'<section class="card result"><h2>Result</h2>{parts}{commands_html}</section>'
 
-    def offer_file(self, job: Job, result: Path | bytes) -> tuple[str, str]:
+    def offer_file(self, job: Job, result: Path | bytes, name: str | None) -> tuple[str, str]:
         if not isinstance(result, Path):
-            result = job.folder.save("result" + guess_suffix(bytes(result)), bytes(result))
+            result = job.folder.save(name or "result" + guess_suffix(bytes(result)), bytes(result))
         token = secrets.token_urlsafe(16)
         self.downloads[token] = result
         job.downloads.append(token)

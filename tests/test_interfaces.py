@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 import re
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -108,13 +110,40 @@ def test_web_form_shows_rows_of_dicts_and_dataframes_as_tables():
         assert "<details><summary>JSON</summary>" in page and "<b>" not in page
 
         long = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"count=501").body.decode()
-        assert long.count("<tr>") == 501 and "Showing the first 500 of 501 rows; 1 more are in the JSON." in long
+        assert (
+            long.count("<tr>") == 501
+            and "Showing the first 500 of 501 rows; 1 more are in the CSV and the JSON." in long
+        )
 
         frame = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"frame=on").body.decode()
         assert '<td>Pune</td><td class="number">3</td>' in frame
 
         # Rows with different keys stay plain JSON.
         assert "<table>" not in web.handle_post("/run/ragged", "application/x-www-form-urlencoded", b"").body.decode()
+
+
+def test_web_csv_includes_all_rows_and_protects_spreadsheet_text():
+    app = App()
+
+    @app
+    def report() -> list[dict]:
+        first = {"=name": 'Café, "سلام"\nnext', "value": None}
+        rest = [{"value": -3, "=name": text} for text in ("=1", " +1", "-1", "@name")]
+        return [first, *rest, *[{"value": i, "=name": "last"} for i in range(496)]]
+
+    with closing(WebApp(list(app.specs.values()), "Tools")) as web:
+        page = web.handle_post("/run/report", "application/x-www-form-urlencoded", b"").body.decode()
+        url = re.search(r'href="(/download/[^"]+)" download="result.csv">Download CSV', page)[1]
+        response = web.handle_get(url)
+        assert "result.csv" in response.headers[0][1]
+        data = response.file.read_bytes()
+        assert data.startswith(b"\xef\xbb\xbf")
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
+        assert len(rows) == 502
+        assert rows[0] == ["'=name", "value"]
+        assert rows[1] == ['Café, "سلام"\nnext', ""]
+        assert rows[2:6] == [["'" + text, "-3"] for text in ("=1", " +1", "-1", "@name")]
+        assert rows[-1] == ["last", "495"]
 
 
 def test_cli_rejects_bad_values():
