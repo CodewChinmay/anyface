@@ -207,6 +207,10 @@ def test_returned_svg_bmp_and_gzip_bytes_keep_their_extension():
         (b'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"></svg>', ".svg"),
         (b" \n\t<svg></svg>", ".svg"),
         (b"\xef\xbb\xbf<!-- drawn --><!DOCTYPE svg><svg/>", ".svg"),
+        (b"<!--x-->" * 100 + b"<svg/>", ".svg"),
+        # Many comments in front push <svg past the first few kilobytes we
+        # look at, so this stays .bin instead of scanning the whole file.
+        (b"<!--x-->" * 1000 + b"<svg/>", ".bin"),
         (bmp, ".bmp"),
         (gzip.compress(b"hello"), ".gz"),
         (b"<svgx></svgx>", ".bin"),
