@@ -118,10 +118,6 @@ def is_bmp(content: bytes) -> bool:
 
 
 def is_svg(content: bytes) -> bool:
-    # Only look at the first few kilobytes: skipping a comment copies the
-    # rest of what we are looking at, so an unbounded scan of a big file
-    # full of tiny comments would keep the server busy. The <svg tag is
-    # almost always in there, and anything else can stay .bin.
     text = content[:4096].removeprefix(b"\xef\xbb\xbf").lstrip()
     while True:
         if text.startswith(b"<?"):
