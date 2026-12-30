@@ -6,6 +6,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ### Fixed
 - Empty ZIP archives returned as bytes download as `result.zip` instead of `result.bin`.
+- Returned MP3, OGG, FLAC and MP4 bytes download as `result.mp3`, `result.ogg`, `result.flac` and `result.mp4` instead of `result.bin`.
 
 ## [1.0.2] - 2026-12-28
 
