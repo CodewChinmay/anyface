@@ -4,7 +4,7 @@
 
 **Write a Python function once. Get a CLI, a web form, a REST API and an MCP tool.**
 
-[Documentation][docs-link] · [Quick Start](#2-quick-start) · [Usage](#4-usage) · [Security](#6-security) · [Contributing][contributing-link] · [Issues][issues-link]
+[Try it in your browser][demo-link] · [Documentation][docs-link] · [Quick Start](#2-quick-start) · [Usage](#4-usage) · [Security](#6-security) · [Contributing][contributing-link] · [Issues][issues-link]
 
 </div>
 
@@ -77,6 +77,10 @@ python app.py --web --api                         # both on one port, API under 
 python app.py --web --reload                      # restart the server when the script changes
 python app.py --mcp                               # MCP server for AI assistants
 ```
+
+The [live demos][demo-link] run in your browser, with nothing to install: edit the Python and see all four interfaces change.
+
+If anyface saves you some work, a star on GitHub helps other people find it.
 
 ## `3` [Installation](#3-installation)
 
@@ -561,6 +565,7 @@ anyface is [MIT][license-link] licensed. Copyright © 2026 Tejo Sridhar M V S.
 
 [pypi-shield]: https://img.shields.io/pypi/v/anyface-py?style=flat-square&label=PyPI&color=3775A9
 [pypi-link]: https://pypi.org/project/anyface-py/
+[demo-link]: https://anyface-py.vercel.app/demo
 [docs-link]: https://tejo0507.github.io/anyface/
 [types-link]: https://tejo0507.github.io/anyface/types/
 [register-link]: https://tejo0507.github.io/anyface/types/#your-own-types
