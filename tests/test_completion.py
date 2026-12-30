@@ -92,7 +92,8 @@ def test_fish_completion_offers_commands_options_and_choices(tmp_path, capsys, t
         capture_output=True,
         text=True,
     )
-    assert [line.split("\t")[0] for line in run.stdout.splitlines()] == offered.split(), run.stderr
+    # fish may sort suggestions by name, so order does not matter here.
+    assert sorted(line.split("\t")[0] for line in run.stdout.splitlines()) == sorted(offered.split()), run.stderr
 
 
 def test_completion_scripts_leave_out_unsafe_choices_and_name_the_program(tmp_path, capsys):
