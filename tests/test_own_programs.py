@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import wave
+import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from fractions import Fraction
@@ -174,3 +175,11 @@ def test_a_sound_is_offered_as_a_wav_file():
         sound.setframerate(8000)
         sound.writeframes(bytes(10))
     assert guess_suffix(out.getvalue()) == ".wav"
+
+
+def test_empty_zip_download_keeps_its_extension():
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w"):
+        pass
+    assert guess_suffix(out.getvalue()) == ".zip"
+    assert guess_suffix(out.getvalue()[:4]) == ".bin"
