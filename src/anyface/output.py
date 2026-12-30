@@ -95,7 +95,63 @@ def guess_suffix(content: bytes) -> str:
         return ".webp"
     if content[4:8] == b"ftyp" and content[8:12].strip().lower() not in (b"heic", b"avif", b"m4a"):
         return ".mp4"
+    if len(content) >= 10 and content[:3] == b"\x1f\x8b\x08" and not content[3] & 0xE0:
+        return ".gz"
+    if is_bmp(content):
+        return ".bmp"
+    if is_svg(content):
+        return ".svg"
     return ".bin"
+
+
+def is_bmp(content: bytes) -> bool:
+    if len(content) < 26 or not content.startswith(b"BM"):
+        return False
+    header_size = int.from_bytes(content[14:18], "little")
+    pixels_start = int.from_bytes(content[10:14], "little")
+    return (
+        int.from_bytes(content[2:6], "little") == len(content)
+        and content[6:10] == b"\x00\x00\x00\x00"
+        and header_size in (12, 16, 40, 52, 56, 64, 108, 124)
+        and 14 + header_size <= pixels_start <= len(content)
+    )
+
+
+def is_svg(content: bytes) -> bool:
+    text = content.removeprefix(b"\xef\xbb\xbf").lstrip()
+    while True:
+        if text.startswith(b"<?"):
+            end = text.find(b"?>", 2)
+            end = -1 if end == -1 else end + 2
+        elif text.startswith(b"<!--"):
+            end = text.find(b"-->", 4)
+            end = -1 if end == -1 else end + 3
+        elif text[:9].lower() == b"<!doctype":
+            end = doctype_end(text)
+        else:
+            break
+        if end == -1:
+            return False
+        text = text[end:].lstrip()
+    return text.startswith(b"<svg") and text[4:5] in (b" ", b"\t", b"\r", b"\n", b">", b"/")
+
+
+def doctype_end(text: bytes) -> int:
+    rest = text[9:]
+    if not rest[:1].isspace():
+        return -1
+    rest = rest.lstrip()
+    if not rest.startswith(b"svg") or rest[3:4] not in (b" ", b"\t", b"\r", b"\n", b"[", b">"):
+        return -1
+    brackets = 0
+    for index, byte in enumerate(text):
+        if byte == ord("["):
+            brackets += 1
+        elif byte == ord("]"):
+            brackets -= 1
+        elif byte == ord(">") and brackets == 0:
+            return index + 1
+    return -1
 
 
 def in_order(value: Any) -> Any:
