@@ -517,7 +517,7 @@ You get a clear error when the function is registered, naming the parameter and 
 Most programs work unchanged. [Upgrading to 1.0][migration-link] lists what behaves differently.
 
 **Can I deploy it publicly?**
-Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Caddy guide][deploy-link] sets up a container with token login and HTTPS, and the [Hugging Face Spaces guide][spaces-link] puts a tool online for free. See also [Requiring a token](#requiring-a-token).
+Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Caddy guide][deploy-link] sets up a container with token login and HTTPS, and the [Hugging Face Spaces guide][spaces-link] puts a tool online with a public link. See also [Requiring a token](#requiring-a-token).
 
 ## `10` [Roadmap](#10-roadmap)
 
@@ -531,6 +531,11 @@ Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Cad
 **Next**
 
 - [ ] A Stop button for running jobs in the web form (#100)
+- [ ] Players for returned audio and video, and CSV downloads for tables (#125, #127)
+- [ ] What a function prints, shown in the web form (#144)
+- [ ] Returned Pillow images and Matplotlib figures shown as pictures (#142, #143)
+- [ ] Sound and files for AI assistants (#163, #164)
+- [ ] fish in `--completion` (#126)
 
 **Being considered**
 
