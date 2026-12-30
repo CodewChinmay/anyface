@@ -686,6 +686,7 @@ def test_web_text_result_has_a_copy_button_and_the_page_script_is_the_only_one_a
         digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
         assert f"script-src 'sha256-{digest}';" in csp
         assert "script-src 'unsafe-inline'" not in csp
+        assert "media-src 'self';" in csp
 
 
 def test_web_result_shows_matching_cli_and_curl_commands(capsys, monkeypatch):
@@ -755,9 +756,17 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
     def picture() -> bytes:
         return png
 
+    song, clip = tmp_path / "song.mp3", tmp_path / "clip.mp4"
+    song.write_bytes(b"audio")
+    clip.write_bytes(b"video")
+
     @app
     def split() -> list:
         return [first, second, "not a file"]
+
+    @app
+    def media() -> list:
+        return [song, clip]
 
     with closing(WebApp(list(app.specs.values()), "Tools")) as web:
         page = web.handle_post("/run/picture", "application/x-www-form-urlencoded", b"").body.decode()
@@ -770,6 +779,12 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
         assert [name for _, name in links] == ["one.txt", "two.csv"]
         assert [web.handle_get(link).file.read_bytes() for link, _ in links] == [b"1", b"2"]
         assert "<pre>not a file</pre>" in page and "<img" not in page
+
+        page = web.handle_post("/run/media", "application/x-www-form-urlencoded", b"").body.decode()
+        assert '<audio controls src="/download/' in page and 'download="song.mp3"' in page
+        assert '<video controls src="/download/' in page and 'download="clip.mp4"' in page
+        assert page.index("<audio") < page.index('download="song.mp3"')
+        assert page.index("<video") < page.index('download="clip.mp4"')
 
 
 def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
