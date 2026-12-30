@@ -137,7 +137,7 @@ ruff check .
 | --- | --- |
 | `src/anyface/` | The package. [How it works][architecture-link] explains each part. |
 | `examples/` | Runnable demos: image resizing, CSV summaries, invoices, text tools, a unit converter, QR codes, Markdown to HTML and an async page fetch. |
-| `examples/deploy/`, `examples/huggingface-space/` | The files the deployment guides use, built and checked in CI. |
+| `examples/deploy/` | The files the deployment guide uses, built and checked in CI. |
 | `docs/` | The documentation site, built with MkDocs Material (`pip install -e ".[docs]"`, then `mkdocs serve`). |
 | `tests/` | The test suite. |
 | `benchmarks/` | Start-up, request and upload measurements, with results. |
@@ -517,7 +517,7 @@ You get a clear error when the function is registered, naming the parameter and 
 Most programs work unchanged. [Upgrading to 1.0][migration-link] lists what behaves differently.
 
 **Can I deploy it publicly?**
-Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Caddy guide][deploy-link] sets up a container with token login and HTTPS, and the [Hugging Face Spaces guide][spaces-link] puts a tool online with a public link. See also [Requiring a token](#requiring-a-token).
+Yes, with `--token-env` and behind a TLS proxy, or on a VPN. The [Docker and Caddy guide][deploy-link] sets up a container with token login and HTTPS. See also [Requiring a token](#requiring-a-token).
 
 ## `10` [Roadmap](#10-roadmap)
 
@@ -577,7 +577,6 @@ anyface is [MIT][license-link] licensed. Copyright © 2026 Tejo Sridhar M V S.
 [architecture-link]: https://tejo0507.github.io/anyface/architecture/
 [migration-link]: https://tejo0507.github.io/anyface/migration/
 [deploy-link]: https://tejo0507.github.io/anyface/deploy/
-[spaces-link]: https://tejo0507.github.io/anyface/huggingface-spaces/
 [stars-shield]: https://img.shields.io/github/stars/Tejo0507/anyface?style=flat-square&label=stars
 [stars-link]: https://github.com/Tejo0507/anyface/stargazers
 [good-first-issue-link]: https://github.com/Tejo0507/anyface/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22
