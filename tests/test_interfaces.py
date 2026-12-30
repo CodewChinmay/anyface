@@ -110,7 +110,7 @@ def test_web_form_shows_rows_of_dicts_and_dataframes_as_tables():
         assert "<details><summary>JSON</summary>" in page and "<b>" not in page
 
         long = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"count=501").body.decode()
-        assert long.count("<tr>") == 501 and "Showing the first 500 of 501 rows; 1 more are in the JSON." in long
+        assert long.count("<tr>") == 501 and "Showing the first 500 of 501 rows; 1 more are in the CSV and the JSON." in long
 
         frame = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"frame=on").body.decode()
         assert '<td>Pune</td><td class="number">3</td>' in frame

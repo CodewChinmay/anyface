@@ -30,7 +30,7 @@ def result_parts(result: Any, link: Linker) -> str:
     rows = table_rows(result)
     if rows is not None:
         address, name = link(table_csv(rows), "result.csv")
-        download = f'<a href="{escape(address)}" download="{escape(name)}">Download CSV</a>'
+        download = f'<p class="table-note"><a href="{escape(address)}" download="{escape(name)}">Download CSV</a></p>'
         return f"{table_block(rows)}{download}<details><summary>JSON</summary>{text_block(rows)}</details>"
     return text_block(result)
 
@@ -91,7 +91,7 @@ def table_block(rows: list[dict[Any, Any]]) -> str:
         left_out = len(rows) - MAX_TABLE_ROWS
         note = (
             f'<p class="table-note">Showing the first {MAX_TABLE_ROWS} of {len(rows)} rows; '
-            f"{left_out} more are in the JSON.</p>"
+            f"{left_out} more are in the CSV and the JSON.</p>"
         )
     return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>{note}'
 
