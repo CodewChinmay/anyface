@@ -177,6 +177,26 @@ def test_a_sound_is_offered_as_a_wav_file():
     assert guess_suffix(out.getvalue()) == ".wav"
 
 
+@pytest.mark.parametrize(
+    ("content", "suffix"),
+    [
+        (b"ID3\x03\x00\x00\x00\x00\x00\x00", ".mp3"),
+        (b"\xff\xfb\x90\x00", ".mp3"),
+        (b"\xff\xf3\x90\x00", ".mp3"),
+        (b"OggS\x00\x02", ".ogg"),
+        (b"fLaC\x00\x00\x00\x22", ".flac"),
+        (b"\x00\x00\x00\x18ftypisom", ".mp4"),
+        (b"\x00\x00\x00\x18ftypheic", ".bin"),
+        (b"\x00\x00\x00\x18ftypavif", ".bin"),
+        (b"\x00\x00\x00\x18ftypM4A ", ".bin"),
+        (b"ftypisom", ".bin"),
+        (b"\xff\x00\x90\x00", ".bin"),
+    ],
+)
+def test_returned_sound_and_video_bytes_keep_their_extension(content, suffix):
+    assert guess_suffix(content) == suffix
+
+
 def test_empty_zip_download_keeps_its_extension():
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w"):
