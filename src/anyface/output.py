@@ -93,7 +93,7 @@ def guess_suffix(content: bytes) -> str:
         return ".wav"
     if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return ".webp"
-    if content[4:8] == b"ftyp":
+    if content[4:8] == b"ftyp" and content[8:12].strip().lower() not in (b"heic", b"avif", b"m4a"):
         return ".mp4"
     return ".bin"
 
