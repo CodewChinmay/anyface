@@ -21,6 +21,15 @@ FILE_SIGNATURES = (
     (b"GIF89a", ".gif"),
     (b"%PDF-", ".pdf"),
     (b"PK\x03\x04", ".zip"),
+    (b"ID3", ".mp3"),
+    (b"\xff\xe2", ".mp3"),
+    (b"\xff\xe3", ".mp3"),
+    (b"\xff\xf2", ".mp3"),
+    (b"\xff\xf3", ".mp3"),
+    (b"\xff\xfa", ".mp3"),
+    (b"\xff\xfb", ".mp3"),
+    (b"OggS", ".ogg"),
+    (b"fLaC", ".flac"),
 )
 PLAIN_TYPES = (int, bool, type(None))
 LISTED_TYPES = (
@@ -78,10 +87,14 @@ def guess_suffix(content: bytes) -> str:
     for signature, suffix in FILE_SIGNATURES:
         if content.startswith(signature):
             return suffix
+    if len(content) >= 22 and content.startswith(b"PK\x05\x06"):
+        return ".zip"
     if content[:4] == b"RIFF" and content[8:12] == b"WAVE":
         return ".wav"
     if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
         return ".webp"
+    if content[4:8] == b"ftyp" and content[8:12].strip().lower() not in (b"heic", b"avif", b"m4a"):
+        return ".mp4"
     return ".bin"
 
 

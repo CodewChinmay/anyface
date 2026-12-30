@@ -11,6 +11,8 @@ from typing import Any
 from anyface.output import frame_rows, key_text, to_jsonable, to_text
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
+AUDIO_SUFFIXES = {".wav", ".mp3", ".ogg", ".m4a", ".flac", ".aac"}
+VIDEO_SUFFIXES = {".mp4", ".webm", ".mov", ".m4v", ".ogv"}
 MAX_TABLE_ROWS = 500
 
 Linker = Callable[["Path | bytes", "str | None"], "tuple[str, str]"]
@@ -36,8 +38,16 @@ def result_parts(result: Any, link: Linker) -> str:
 def file_block(result: Path | bytes, link: Linker) -> str:
     address, name = link(result, None)
     href, shown = escape(address), escape(name)
-    image = f'<img src="{href}" alt="{shown}">' if Path(name).suffix.lower() in IMAGE_SUFFIXES else ""
-    return f'<div class="file">{image}<a href="{href}" download="{shown}">Download {shown}</a></div>'
+    suffix = Path(name).suffix.lower()
+    if suffix in IMAGE_SUFFIXES:
+        preview = f'<img src="{href}" alt="{shown}">'
+    elif suffix in AUDIO_SUFFIXES:
+        preview = f'<audio controls src="{href}"></audio>'
+    elif suffix in VIDEO_SUFFIXES:
+        preview = f'<video controls src="{href}"></video>'
+    else:
+        preview = ""
+    return f'<div class="file">{preview}<a href="{href}" download="{shown}">Download {shown}</a></div>'
 
 
 def table_rows(result: Any) -> list[dict[Any, Any]] | None:
