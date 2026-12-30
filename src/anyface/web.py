@@ -5,14 +5,15 @@ import contextlib
 import hashlib
 import hmac
 import mimetypes
+import re
 import secrets
 import socket
 import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Generator, Mapping, Sequence
+from dataclasses import dataclass, replace
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,6 +55,7 @@ PAGE = Template(TEMPLATES.joinpath("page.html").read_text(encoding="utf-8"))
 PAGE_SCRIPT = TEMPLATES.joinpath("page.js").read_text(encoding="utf-8")
 PAGE_SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(PAGE_SCRIPT.encode()).digest()).decode("ascii")
 
+BYTE_RANGE = re.compile(r"bytes=(?P<first>\d{0,18})-(?P<last>\d{0,18})", re.ASCII)
 QUICK_RUN_SECONDS = 2.0
 REFRESH_SECONDS = 1
 MAX_JOBS = 100
@@ -87,10 +89,47 @@ class Response:
     content_type: str = "text/html; charset=utf-8"
     headers: tuple[tuple[str, str], ...] = ()
     file: Path | None = None
+    part: range | None = None
 
     @property
     def length(self) -> int:
+        if self.part is not None:
+            return len(self.part)
         return self.file.stat().st_size if self.file is not None else len(self.body)
+
+    def chunks(self) -> Generator[bytes, None, None]:
+        if self.file is None:
+            yield self.body
+            return
+        remaining = self.length
+        with self.file.open("rb") as file:
+            file.seek(self.part.start if self.part is not None else 0)
+            while remaining > 0 and (chunk := file.read(min(remaining, CHUNK_BYTES))):
+                remaining -= len(chunk)
+                yield chunk
+
+
+def asked_part(response: Response, headers: Mapping[str, str]) -> Response:
+    if response.file is None:
+        return response
+    size = response.length
+    whole = replace(response, headers=(*response.headers, ("Accept-Ranges", "bytes")))
+    asked = BYTE_RANGE.fullmatch(headers.get("Range") or "")
+    if asked is None or headers.get("If-Range"):
+        return whole
+    first, last = asked["first"], asked["last"]
+    if first:
+        start, stop = int(first), min(int(last) + 1, size) if last else size
+        if last and int(last) < start:
+            return whole
+    elif last:
+        start, stop = max(size - int(last), 0), size
+    else:
+        return whole
+    if start >= size:
+        return Response(416, b"", headers=(("Content-Range", f"bytes */{size}"),))
+    span = ("Content-Range", f"bytes {start}-{stop - 1}/{size}")
+    return replace(whole, status=206, headers=(*whole.headers, span), part=range(start, stop))
 
 
 class PostedForm:
@@ -498,10 +537,12 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
             return "anyface"
 
         def do_GET(self) -> None:
-            self.reply(app.guard("GET", self.path, self.header_map()) or app.handle_get(self.path))
+            headers = self.header_map()
+            self.reply(app.guard("GET", self.path, headers) or asked_part(app.handle_get(self.path), headers))
 
         def do_HEAD(self) -> None:
-            self.reply(app.guard("GET", self.path, self.header_map()) or app.handle_get(self.path), with_body=False)
+            refused = app.guard("GET", self.path, self.header_map())
+            self.reply(refused or asked_part(app.handle_get(self.path), {}), with_body=False)
 
         def do_POST(self) -> None:
             refused = app.guard("POST", self.path, self.header_map())
@@ -547,12 +588,8 @@ def make_handler(app: WebApp) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             if not with_body:
                 return
-            if response.file is None:
-                self.wfile.write(response.body)
-                return
-            with response.file.open("rb") as file:
-                while chunk := file.read(CHUNK_BYTES):
-                    self.wfile.write(chunk)
+            for chunk in response.chunks():
+                self.wfile.write(chunk)
 
         def handle(self) -> None:
             try:
