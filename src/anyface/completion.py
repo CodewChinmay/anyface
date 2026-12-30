@@ -137,12 +137,14 @@ def fish_script(commands: dict[str, Words], prog: str) -> str:
         "or contains -- --mcp (commandline -opc)"
     )
     not_serve = f"not begin; {serve}; end"
+    has_commands = any(name and name != SERVE for name in commands)
 
     def condition(name: str) -> str:
         if name == SERVE:
             return serve
-        base = f"__fish_seen_subcommand_from {name}" if name else "__fish_use_subcommand"
-        return f"{base}; and {not_serve}"
+        if name:
+            return f"__fish_seen_subcommand_from {name}; and {not_serve}"
+        return f"__fish_use_subcommand; and {not_serve}" if has_commands else not_serve
 
     lines = []
     for name, words in commands.items():
