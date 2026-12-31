@@ -883,6 +883,8 @@ def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
 
 
 def test_returned_buffers_are_raw_on_the_cli_and_plain_in_the_api(capsysbinary):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     import base64
 
     from fastapi.testclient import TestClient
