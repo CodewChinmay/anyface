@@ -240,6 +240,8 @@ def test_web_health_endpoint_returns_ok_with_and_without_token():
 
 
 def test_rest_health_endpoint_returns_ok():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -258,6 +260,8 @@ def test_rest_health_endpoint_returns_ok():
 
 
 def test_rest_cors_allows_only_the_named_origins():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -285,6 +289,8 @@ def test_rest_cors_allows_only_the_named_origins():
 
 
 def test_rest_api_refuses_posts_from_other_websites():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -326,6 +332,8 @@ def test_an_error_without_a_readable_message_still_ends_the_run():
 
 
 def test_text_that_is_not_valid_unicode_still_reaches_every_caller():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.combined import create_combined_app
@@ -374,6 +382,8 @@ def test_items_before_an_error_that_cannot_be_shown_do_not_hide_the_error():
 
 
 def test_max_upload_mb_limits_the_web_form_and_names_the_limit():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.app import parse_server_options
@@ -463,6 +473,8 @@ def test_web_form_with_a_token_asks_to_log_in():
 
 
 def test_root_path_prefixes_every_link_and_redirect(capsys):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.combined import create_combined_app
@@ -502,6 +514,8 @@ def test_root_path_prefixes_every_link_and_redirect(capsys):
 
 
 def test_rest_api_with_a_token_needs_a_bearer_header():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -527,6 +541,8 @@ def test_short_or_missing_tokens_are_refused(monkeypatch):
 
 
 def test_rest_api_validates_and_runs():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -542,6 +558,8 @@ def test_rest_api_validates_and_runs():
 
 
 def test_web_and_api_share_one_port():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.combined import create_combined_app
@@ -571,6 +589,7 @@ def test_web_and_api_share_one_port():
 
 
 def test_mcp_server_lists_and_calls_tools():
+    pytest.importorskip("mcp")
     from anyface.mcp_server import create_mcp
 
     server = create_mcp(list(make_app().specs.values()), "Tools")
@@ -634,6 +653,8 @@ def test_web_date_controls_parse_values_and_keep_timezone_default(schedule_app):
 
 
 def test_rest_date_schema_and_validation(schedule_app):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -665,6 +686,7 @@ def test_rest_date_schema_and_validation(schedule_app):
 
 
 def test_mcp_date_schema_and_validation(schedule_app):
+    pytest.importorskip("mcp")
     try:
         from mcp.server.mcpserver.exceptions import ToolError
     except ImportError:
@@ -719,6 +741,8 @@ def test_web_text_result_has_a_copy_button_and_the_page_script_is_the_only_one_a
 
 
 def test_web_result_shows_matching_cli_and_curl_commands(capsys, monkeypatch):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     monkeypatch.setattr("anyface.web.uses_powershell", lambda: False)
     import json
     import shlex
@@ -837,6 +861,8 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
 
 
 def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     import base64
 
     from fastapi.testclient import TestClient
@@ -857,6 +883,8 @@ def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
 
 
 def test_returned_buffers_are_raw_on_the_cli_and_plain_in_the_api(capsysbinary):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     import base64
 
     from fastapi.testclient import TestClient
@@ -962,6 +990,9 @@ def test_mcp_tools_send_progress_notifications():
 
 
 def test_dataclass_and_pydantic_parameters_work_in_every_interface(capsys):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    pytest.importorskip("mcp")
     from dataclasses import dataclass
 
     from fastapi.testclient import TestClient
@@ -1023,6 +1054,8 @@ def test_dataclass_and_pydantic_parameters_work_in_every_interface(capsys):
 
 
 def test_set_and_tuple_parameters_arrive_as_their_own_type(capsys):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     from fastapi.testclient import TestClient
 
     from anyface.rest import create_api
@@ -1103,6 +1136,9 @@ def test_web_result_hides_commands_for_uploaded_files():
 
 
 def test_lists_of_choices_and_dates_in_every_interface(capsys):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    pytest.importorskip("mcp")
     from fastapi.testclient import TestClient
 
     from anyface.mcp_server import create_mcp
@@ -1175,6 +1211,9 @@ def test_lists_of_choices_and_dates_in_every_interface(capsys):
 
 
 def test_dict_parameters_in_every_interface(capsys):
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    pytest.importorskip("mcp")
     from fastapi.testclient import TestClient
 
     from anyface.mcp_server import create_mcp
@@ -1276,6 +1315,8 @@ def test_web_form_shows_all_generator_items_and_partial_output_on_error():
 
 
 def test_rest_api_streams_generator_items_as_ndjson():
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
     import json
 
     from fastapi.testclient import TestClient
