@@ -8,6 +8,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Download all web table rows as an Excel-compatible CSV, including rows beyond the preview.
 - `--completion fish` prints a completion script for the fish shell.
 - The web form plays returned audio and video files, and its downloads answer `Range` requests, so the player can jump ahead.
+- Files can be dropped on the web form. The field that will take them is highlighted, and a file dropped anywhere else no longer replaces the page.
 
 ### Fixed
 - Empty ZIP archives returned as bytes download as `result.zip` instead of `result.bin`.
