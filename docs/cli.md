@@ -39,7 +39,7 @@ def process(folder: Path):
 
 ## Shell completion
 
-`--completion bash`, `zsh` or `powershell` prints a completion script for function names, `--options`, the choices of a `Literal` or `Enum`, and the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
+`--completion bash`, `zsh`, `fish` or `powershell` prints a completion script for function names, `--options`, the choices of a `Literal` or `Enum`, and the server options after `--web`, `--api` or `--mcp`. It needs no extra package.
 
 ```bash
 source <(./text_tools.py --completion bash)                                 # in ~/.bashrc

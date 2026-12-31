@@ -51,7 +51,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           allow-prereleases: true
       - if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get install -y zsh
+        run: sudo apt-get install -y zsh fish
       - run: pip install -e ".[dev]"
       - if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         run: pip install pandas && pytest -q -n auto --cov=anyface --cov-report=term-missing

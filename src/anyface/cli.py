@@ -8,7 +8,7 @@ from typing import Any
 
 from anyface.convert import choice_label, duration_text
 from anyface.errors import ConversionError
-from anyface.output import to_json, to_line, to_text
+from anyface.output import buffer_contents, to_json, to_line, to_text
 from anyface.params import COMMAND_LINE, CONTAINERS, Param, has_values
 from anyface.progress import Progress, progress_text
 from anyface.shell import powershell_rewrites_output, uses_powershell
@@ -64,8 +64,9 @@ def run_cli(specs: list[FunctionSpec], argv: Sequence[str], prog: str) -> Any:
     except TypeError as error:
         explain(spec, values, error)
         raise
-    if isinstance(result, (bytes, bytearray)):
-        write_bytes(bytes(result))
+    contents = buffer_contents(result)
+    if isinstance(contents, (bytes, bytearray)):
+        write_bytes(bytes(contents))
         return result
     text = to_text(result)
     if text is not None:

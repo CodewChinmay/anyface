@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 import re
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -108,13 +110,40 @@ def test_web_form_shows_rows_of_dicts_and_dataframes_as_tables():
         assert "<details><summary>JSON</summary>" in page and "<b>" not in page
 
         long = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"count=501").body.decode()
-        assert long.count("<tr>") == 501 and "Showing the first 500 of 501 rows; 1 more are in the JSON." in long
+        assert (
+            long.count("<tr>") == 501
+            and "Showing the first 500 of 501 rows; 1 more are in the CSV and the JSON." in long
+        )
 
         frame = web.handle_post("/run/customers", "application/x-www-form-urlencoded", b"frame=on").body.decode()
         assert '<td>Pune</td><td class="number">3</td>' in frame
 
         # Rows with different keys stay plain JSON.
         assert "<table>" not in web.handle_post("/run/ragged", "application/x-www-form-urlencoded", b"").body.decode()
+
+
+def test_web_csv_includes_all_rows_and_protects_spreadsheet_text():
+    app = App()
+
+    @app
+    def report() -> list[dict]:
+        first = {"=name": 'Café, "سلام"\nnext', "value": None}
+        rest = [{"value": -3, "=name": text} for text in ("=1", " +1", "-1", "@name")]
+        return [first, *rest, *[{"value": i, "=name": "last"} for i in range(496)]]
+
+    with closing(WebApp(list(app.specs.values()), "Tools")) as web:
+        page = web.handle_post("/run/report", "application/x-www-form-urlencoded", b"").body.decode()
+        url = re.search(r'href="(/download/[^"]+)" download="result.csv">Download CSV', page)[1]
+        response = web.handle_get(url)
+        assert "result.csv" in response.headers[0][1]
+        data = response.file.read_bytes()
+        assert data.startswith(b"\xef\xbb\xbf")
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"), newline="")))
+        assert len(rows) == 502
+        assert rows[0] == ["'=name", "value"]
+        assert rows[1] == ['Café, "سلام"\nnext', ""]
+        assert rows[2:6] == [["'" + text, "-3"] for text in ("=1", " +1", "-1", "@name")]
+        assert rows[-1] == ["last", "495"]
 
 
 def test_cli_rejects_bad_values():
@@ -708,6 +737,7 @@ def test_web_text_result_has_a_copy_button_and_the_page_script_is_the_only_one_a
         digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
         assert f"script-src 'sha256-{digest}';" in csp
         assert "script-src 'unsafe-inline'" not in csp
+        assert "media-src 'self';" in csp
 
 
 def test_web_result_shows_matching_cli_and_curl_commands(capsys, monkeypatch):
@@ -779,9 +809,29 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
     def picture() -> bytes:
         return png
 
+    song, clip = tmp_path / "song.mp3", tmp_path / "clip.mp4"
+    song.write_bytes(b"audio")
+    clip.write_bytes(b"video")
+
     @app
     def split() -> list:
         return [first, second, "not a file"]
+
+    @app
+    def media() -> list:
+        return [song, clip]
+
+    @app
+    def report() -> io.BytesIO:
+        buffer = io.BytesIO(b"%PDF-1.4 contents")
+        buffer.seek(5)
+        return buffer
+
+    @app
+    def note() -> io.StringIO:
+        buffer = io.StringIO("hello\nworld")
+        buffer.seek(5)
+        return buffer
 
     with closing(WebApp(list(app.specs.values()), "Tools")) as web:
         page = web.handle_post("/run/picture", "application/x-www-form-urlencoded", b"").body.decode()
@@ -794,6 +844,20 @@ def test_web_form_offers_returned_bytes_and_each_returned_file_as_downloads(tmp_
         assert [name for _, name in links] == ["one.txt", "two.csv"]
         assert [web.handle_get(link).file.read_bytes() for link, _ in links] == [b"1", b"2"]
         assert "<pre>not a file</pre>" in page and "<img" not in page
+
+        page = web.handle_post("/run/media", "application/x-www-form-urlencoded", b"").body.decode()
+        assert '<audio controls src="/download/' in page and 'download="song.mp3"' in page
+        assert '<video controls src="/download/' in page and 'download="clip.mp4"' in page
+        assert page.index("<audio") < page.index('download="song.mp3"')
+        assert page.index("<video") < page.index('download="clip.mp4"')
+
+        page = web.handle_post("/run/report", "application/x-www-form-urlencoded", b"").body.decode()
+        assert 'download="result.pdf"' in page
+        download = web.handle_get(re.search(r'href="(/download/[^\"]+)"', page)[1])
+        assert download.file.read_bytes() == b"%PDF-1.4 contents"
+
+        page = web.handle_post("/run/note", "application/x-www-form-urlencoded", b"").body.decode()
+        assert "<pre>hello\nworld</pre>" in page
 
 
 def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
@@ -816,6 +880,39 @@ def test_returned_bytes_are_raw_on_the_cli_and_base64_in_the_api(capsysbinary):
 
     client = TestClient(create_api(list(app.specs.values()), "Tools"), base_url="http://localhost")
     assert base64.b64decode(client.post("/blob", json={}).json()["result"]) == b"\x00\xffdata"
+
+
+def test_returned_buffers_are_raw_on_the_cli_and_plain_in_the_api(capsysbinary):
+    import base64
+
+    from fastapi.testclient import TestClient
+
+    from anyface.rest import create_api
+
+    app = App()
+
+    @app
+    def report() -> io.BytesIO:
+        buffer = io.BytesIO(b"%PDF-1.4 contents")
+        buffer.seek(5)
+        return buffer
+
+    @app
+    def note() -> io.StringIO:
+        buffer = io.StringIO("hello\nworld")
+        buffer.seek(5)
+        return buffer
+
+    app.run(["report"])
+    assert capsysbinary.readouterr().out == b"%PDF-1.4 contents"
+    app.run(["note"])
+    assert capsysbinary.readouterr().out == b"hello\nworld\n"
+
+    client = TestClient(create_api(list(app.specs.values()), "Tools"), base_url="http://localhost")
+    assert base64.b64decode(client.post("/report", json={}).json()["result"]) == b"%PDF-1.4 contents"
+    response = client.post("/report", headers={"Accept": "application/octet-stream"})
+    assert response.content == b"%PDF-1.4 contents" and "result.pdf" in response.headers["content-disposition"]
+    assert client.post("/note", json={}).json() == {"result": "hello\nworld"}
 
 
 def progress_app(release=None) -> App:
