@@ -1,454 +1,164 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <title>$title</title>
-    $head
-    <style>
-      :root {
-        --bg: #f6f7f9;
-        --card: #ffffff;
-        --text: #1d2330;
-        --muted: #5b6474;
-        --line: #d9dde5;
-        --control: #868e9c;
-        --accent: #3b5bdb;
-        --on-accent: #ffffff;
-        --error: #c92a2a;
-        --error-bg: #fff5f5;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --bg: #14161b;
-          --card: #1c1f26;
-          --text: #e7e9ee;
-          --muted: #a3abba;
-          --line: #2e333d;
-          --control: #6b7485;
-          --accent: #91a5ff;
-          --on-accent: #10131a;
-          --error: #ff9b9b;
-          --error-bg: #2a1a1c;
-        }
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-        background: var(--bg);
-        color: var(--text);
-        font:
-          15px/1.5 system-ui,
-          -apple-system,
-          "Segoe UI",
-          sans-serif;
-      }
-      main {
-        max-width: 680px;
-        margin: 0 auto;
-        padding: 40px 20px 64px;
-      }
-      :focus-visible {
-        outline: 2px solid var(--accent);
-        outline-offset: 2px;
-      }
-      header a {
-        color: var(--muted);
-        font-size: 13px;
-      }
-      h1 {
-        font-size: 24px;
-        line-height: 1.3;
-        margin: 4px 0;
-        overflow-wrap: anywhere;
-      }
-      .description {
-        color: var(--muted);
-        margin: 0 0 24px;
-        white-space: pre-line;
-      }
-      .card {
-        background: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 24px;
-        margin-bottom: 20px;
-      }
-      .field {
-        margin-bottom: 18px;
-        min-width: 0;
-      }
-      fieldset.model {
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 8px 16px 0;
-      }
-      fieldset.model legend {
-        font-weight: 600;
-        padding: 0 6px;
-      }
-      label,
-      .field-label {
-        display: block;
-        font-weight: 600;
-        margin-bottom: 4px;
-      }
-      label.choice {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-        font-weight: 400;
-      }
-      .help {
-        color: var(--muted);
-        font-size: 13px;
-        margin: 0 0 6px;
-      }
-      .required {
-        color: var(--error);
-      }
-      input:not([type="checkbox"], [type="file"]),
-      select,
-      textarea {
-        width: 100%;
-        padding: 8px 10px;
-        font: inherit;
-        color: inherit;
-        background: var(--bg);
-        border: 1px solid var(--control);
-        border-radius: 6px;
-      }
-      input[type="file"] {
-        max-width: 100%;
-        font: inherit;
-      }
-      .field [aria-invalid] {
-        border-color: var(--error);
-      }
-      textarea {
-        min-height: 90px;
-        resize: vertical;
-      }
-      textarea.code,
-      pre {
-        font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
-        font-size: 13px;
-      }
-      ::placeholder {
-        color: var(--muted);
-        opacity: 1;
-      }
-      .checkbox label {
-        display: flex;
-        gap: 8px;
-        align-items: center;
-      }
-      .field-error {
-        color: var(--error);
-        font-size: 13px;
-        margin: 4px 0 0;
-      }
-      button {
-        background: var(--accent);
-        color: var(--on-accent);
-        border: 0;
-        border-radius: 6px;
-        padding: 10px 20px;
-        font: inherit;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      button[aria-disabled="true"] {
-        opacity: 0.7;
-        cursor: progress;
-      }
-      .result h2 {
-        font-size: 16px;
-        margin: 0 0 12px;
-      }
-      pre {
-        margin: 0;
-        padding: 12px;
-        background: var(--bg);
-        color: var(--text);
-        border-radius: 6px;
-        overflow-x: auto;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
-      .result img,
-      .result video,
-      .result audio {
-        max-width: 100%;
-        border-radius: 6px;
-        display: block;
-        margin-bottom: 8px;
-      }
-      .result .file + .file,
-      .result .file + .output,
-      .result .output + .file {
-        margin-top: 16px;
-      }
-      .output button.copy {
-        margin-top: 8px;
-        padding: 6px 14px;
-        font-size: 13px;
-      }
-      .table-wrap {
-        max-height: 480px;
-        overflow: auto;
-        border: 1px solid var(--line);
-        border-radius: 6px;
-      }
-      table {
-        border-collapse: collapse;
-        width: 100%;
-        font-size: 13px;
-      }
-      th,
-      td {
-        padding: 6px 10px;
-        text-align: left;
-        vertical-align: top;
-        border-bottom: 1px solid var(--line);
-      }
-      th {
-        position: sticky;
-        top: 0;
-        background: var(--bg);
-        font-weight: 600;
-        white-space: nowrap;
-      }
-      tbody tr:last-child td {
-        border-bottom: none;
-      }
-      th.number,
-      td.number {
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-      }
-      .table-note {
-        color: var(--muted);
-        font-size: 13px;
-        margin: 8px 0 0;
-      }
-      .result details {
-        margin-top: 12px;
-      }
-      .result summary {
-        color: var(--muted);
-        font-size: 13px;
-        cursor: pointer;
-        margin-bottom: 8px;
-      }
-      .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip: rect(0 0 0 0);
-        white-space: nowrap;
-      }
-      .result a {
-        color: var(--accent);
-      }
-      .commands {
-        margin-top: 16px;
-      }
-      .commands h3 {
-        font-size: 14px;
-        margin: 0 0 8px;
-      }
-      .commands p {
-        color: var(--muted);
-        font-size: 13px;
-        margin: 12px 0 6px;
-      }
-      progress {
-        display: block;
-        width: 100%;
-        height: 12px;
-        margin: 4px 0 12px;
-        accent-color: var(--accent);
-      }
-      .error {
-        border-color: var(--error);
-        background: var(--error-bg);
-      }
-      .error h2 {
-        color: var(--error);
-      }
-      .functions a {
-        display: block;
-        padding: 12px 0;
-        border-bottom: 1px solid var(--line);
-        color: var(--accent);
-        font-weight: 600;
-        text-decoration: none;
-      }
-      .functions a:hover {
-        text-decoration: underline;
-      }
-      .functions a:last-child {
-        border-bottom: 0;
-      }
-      .functions span {
-        display: block;
-        color: var(--muted);
-        font-weight: 400;
-        font-size: 13px;
-      }
-      footer {
-        color: var(--muted);
-        font-size: 12px;
-        text-align: center;
-      }
-      footer form {
-        margin-top: 8px;
-      }
-      footer button {
-        background: none;
-        color: var(--muted);
-        font-size: 12px;
-        font-weight: 400;
-        padding: 4px 8px;
-        text-decoration: underline;
-      }
-      @media (max-width: 480px) {
-        main {
-          padding-top: 24px;
-        }
-        .card {
-          padding: 16px;
-        }
-      }
-
-      @media print {
-        @page {
-          margin: 15mm;
-        }
-
-        body {
-          background: #fff !important;
-          color: #000 !important;
-          font-size: 12pt;
-        }
-
-        main {
-          max-width: none;
-          padding: 0;
-          margin: 0;
-        }
-
-        form,
-        button {
-          display: none !important;
-        }
-
-        .card {
-          background: #fff !important;
-          color: #000 !important;
-          border: 0;
-          border-radius: 0;
-          padding: 0;
-          margin-bottom: 16px;
-        }
-
-        h1,
-        .result h2,
-        .result {
-          color: #000 !important;
-        }
-
-        .description,
-        .help,
-        .table-note,
-        footer {
-          color: #333 !important;
-        }
-
-        footer {
-          display: none !important;
-        }
-
-        .table-wrap {
-          max-height: none !important;
-          height: auto !important;
-          overflow: visible !important;
-          border: 0;
-          border-radius: 0;
-        }
-
-        table {
-          width: 100%;
-          border-collapse: collapse;
-        }
-
-        thead {
-          display: table-header-group;
-        }
-
-        tfoot {
-          display: table-footer-group;
-        }
-
-        th {
-          position: static;
-          background: #eee !important;
-          color: #000 !important;
-        }
-
-        th,
-        td {
-          color: #000 !important;
-          border-color: #999 !important;
-        }
-
-        tr {
-          break-inside: avoid;
-          page-break-inside: avoid;
-        }
-
-        pre {
-          background: #fff !important;
-          color: #000 !important;
-          border: 1px solid #ccc;
-          overflow: visible;
-          white-space: pre-wrap;
-        }
-
-        .result a {
-          color: #000 !important;
-          text-decoration: underline;
-        }
-
-        .result img,
-        .result video {
-          max-width: 100%;
-          break-inside: avoid;
-        }
-
-        .result details {
-          break-inside: auto;
-        }
-
-        .result details > summary {
-          display: none;
-        }
-
-        .result details > *:not(summary) {
-          display: block !important;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <main>
-      $body
-      <footer>Made with anyface$footer</footer>
-    </main>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>$title</title>
+$head
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --text: #1d2330;
+    --muted: #5b6474;
+    --line: #d9dde5;
+    --control: #868e9c;
+    --accent: #3b5bdb;
+    --on-accent: #ffffff;
+    --error: #c92a2a;
+    --error-bg: #fff5f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161b;
+      --card: #1c1f26;
+      --text: #e7e9ee;
+      --muted: #a3abba;
+      --line: #2e333d;
+      --control: #6b7485;
+      --accent: #91a5ff;
+      --on-accent: #10131a;
+      --error: #ff9b9b;
+      --error-bg: #2a1a1c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 680px; margin: 0 auto; padding: 40px 20px 64px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  header a { color: var(--muted); font-size: 13px; }
+  h1 { font-size: 24px; line-height: 1.3; margin: 4px 0; overflow-wrap: anywhere; }
+  .description { color: var(--muted); margin: 0 0 24px; white-space: pre-line; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 24px;
+    margin-bottom: 20px;
+  }
+  .field { margin-bottom: 18px; min-width: 0; }
+  fieldset.model { border: 1px solid var(--line); border-radius: 8px; padding: 8px 16px 0; }
+  fieldset.model legend { font-weight: 600; padding: 0 6px; }
+  label, .field-label { display: block; font-weight: 600; margin-bottom: 4px; }
+  label.choice { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+  .help { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
+  .required { color: var(--error); }
+  input:not([type=checkbox], [type=file]), select, textarea {
+    width: 100%;
+    padding: 8px 10px;
+    font: inherit;
+    color: inherit;
+    background: var(--bg);
+    border: 1px solid var(--control);
+    border-radius: 6px;
+  }
+  input[type=file] { max-width: 100%; font: inherit; }
+  .field [aria-invalid] { border-color: var(--error); }
+  textarea { min-height: 90px; resize: vertical; }
+  textarea.code, pre { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: 13px; }
+  ::placeholder { color: var(--muted); opacity: 1; }
+  .checkbox label { display: flex; gap: 8px; align-items: center; }
+  .field-error { color: var(--error); font-size: 13px; margin: 4px 0 0; }
+  button {
+    background: var(--accent);
+    color: var(--on-accent);
+    border: 0;
+    border-radius: 6px;
+    padding: 10px 20px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button[aria-disabled=true] { opacity: .7; cursor: progress; }
+  .result h2 { font-size: 16px; margin: 0 0 12px; }
+  pre {
+    margin: 0;
+    padding: 12px;
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 6px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .result img, .result video, .result audio { max-width: 100%; border-radius: 6px; display: block; margin-bottom: 8px; }
+  .result .file + .file, .result .file + .output, .result .output + .file { margin-top: 16px; }
+  .output button.copy { margin-top: 8px; padding: 6px 14px; font-size: 13px; }
+  .table-wrap { max-height: 480px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { padding: 6px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+  th { position: sticky; top: 0; background: var(--bg); font-weight: 600; white-space: nowrap; }
+  tbody tr:last-child td { border-bottom: none; }
+  th.number, td.number { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-note { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .result details { margin-top: 12px; }
+  .result summary { color: var(--muted); font-size: 13px; cursor: pointer; margin-bottom: 8px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .result a { color: var(--accent); }
+  .commands { margin-top: 16px; }
+  .commands h3 { font-size: 14px; margin: 0 0 8px; }
+  .commands p { color: var(--muted); font-size: 13px; margin: 12px 0 6px; }
+  progress { display: block; width: 100%; height: 12px; margin: 4px 0 12px; accent-color: var(--accent); }
+  .error { border-color: var(--error); background: var(--error-bg); }
+  .error h2 { color: var(--error); }
+  .functions a { display: block; padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--accent); font-weight: 600; text-decoration: none; }
+  .functions a:hover { text-decoration: underline; }
+  .functions a:last-child { border-bottom: 0; }
+  .functions span { display: block; color: var(--muted); font-weight: 400; font-size: 13px; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; }
+  footer form { margin-top: 8px; }
+  footer button { background: none; color: var(--muted); font-size: 12px; font-weight: 400; padding: 4px 8px; text-decoration: underline; }
+  @media (max-width: 480px) { main { padding-top: 24px; } .card { padding: 16px; } }
+  @media print {
+    @page { margin: 15mm; }
+    :root {
+      --bg: #fff;
+      --card: #fff;
+      --text: #000;
+      --muted: #333;
+      --line: #999;
+      --control: #999;
+      --accent: #000;
+      --on-accent: #fff;
+      --error: #000;
+      --error-bg: #fff;
+    }
+    body { font-size: 12pt; }
+    main { max-width: none; padding: 0; margin: 0; }
+    form, button, footer, .commands, .table-note a[download] { display: none; }
+    .result details { display: none; }
+    .card { border: 0; border-radius: 0; padding: 0; margin-bottom: 16px; }
+    .table-wrap { max-height: none; height: auto; overflow: visible; border: 0; border-radius: 0; }
+    table { width: 100%; border-collapse: collapse; }
+    thead { display: table-header-group; }
+    tfoot { display: table-footer-group; }
+    th { position: static; top: auto; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    pre { overflow: visible; white-space: pre-wrap; }
+    .result img, .result video { max-width: 100%; break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<main>
+$body
+<footer>Made with anyface$footer</footer>
+</main>
+</body>
 </html>
